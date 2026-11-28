@@ -45,6 +45,7 @@ from ego2lerobot.common.state import (
     write_text_atomic,
 )
 from ego2lerobot.config import PipelineConfig
+from ego2lerobot.calibration import has_episode_calibration
 
 
 # ---------------------------------------------------------------------------
@@ -86,11 +87,14 @@ class ConversionPlan:
     tasks: list[ConversionTask]
     roots: list[Path] = field(default_factory=list)
     manifest_path: Path | None = None
+    reader_filter_summary: dict[str, Any] = field(default_factory=dict)
 
     def summary(self) -> dict[str, Any]:
         payload = summarize_discovery(self.files)
         payload["tasks"] = len(self.tasks)
         payload["manifest"] = str(self.manifest_path) if self.manifest_path else None
+        if self.reader_filter_summary:
+            payload["reader_filter"] = self.reader_filter_summary
         return payload
 
 
@@ -118,6 +122,7 @@ def plan_conversion(
         # Readers can reject look-alike files (e.g. Zarr array-node zarr.json).
         file_filter=pipeline.reader.accepts_input,
     )
+    pipeline.reader.reset_discovery_stats()
     files = discover_files(discovery)
     tasks = build_tasks(files, output_root or pipeline.output_root)
 
@@ -130,6 +135,7 @@ def plan_conversion(
         tasks=tasks,
         roots=[Path(root).expanduser().resolve() for root in roots],
         manifest_path=manifest,
+        reader_filter_summary=pipeline.reader.discovery_stats(),
     )
 
 
@@ -270,6 +276,8 @@ def run_conversion(
     skipped: list[TaskResult] = []
     for task in plan.tasks:
         if is_task_done(task):
+            if pipeline.calibration and not has_episode_calibration(task.output_path):
+                raise ValueError(f'completed source lacks calibration: {task.output_path}; use a fresh conversion output directory')
             skipped.append(_skipped_result(task))
         else:
             pending.append(task)
@@ -359,6 +367,9 @@ def write_run_summary(
         "discovery": plan.summary(),
         "summary": summary,
         "episode_order": _result_rows(results, "ok"),
+        "committed_order": [{"task_id": result.task_id, "output_path": result.output_path,
+                             "frames": result.frames} for result in results
+                            if result.status in {"ok", "skipped"}],
         "skipped": _result_rows(results, "skipped"),
         "failures": [
             {"task_id": result.task_id, "error": result.error}
@@ -425,6 +436,8 @@ def aggregate(
 
     target = Path(output_root or pipeline.aggregate_output_root)
     if (target / SUCCESS_MARKER).is_file() and not force:
+        if pipeline.calibration and not has_episode_calibration(target):
+            raise ValueError('existing aggregate lacks calibration; use --force or a fresh output directory')
         return target
 
     from lerobot.datasets.aggregate import aggregate_datasets
@@ -437,12 +450,21 @@ def aggregate(
     shutil.rmtree(staging, ignore_errors=True)
     # aggregate_datasets() creates aggr_root itself and requires it to be absent.
 
-    aggregate_datasets(
-        repo_ids=[pipeline.repo_id] * len(roots),
-        aggr_repo_id=repo_id or pipeline.aggregate_repo_id,
-        roots=roots,
-        aggr_root=staging,
-    )
+    from ego2lerobot.convert.aggregate_compat import typed_array_parquet_writer
+
+    import pyarrow.parquet as pq
+    source_data=next(iter(sorted((roots[0]/'data').glob('chunk-*/*.parquet'))))
+    with typed_array_parquet_writer(pq.read_schema(source_data)):
+        aggregate_datasets(
+            repo_ids=[pipeline.repo_id] * len(roots),
+            aggr_repo_id=repo_id or pipeline.aggregate_repo_id,
+            roots=roots,
+            aggr_root=staging,
+        )
+
+    from ego2lerobot.calibration import validate_aggregation_calibration
+
+    validate_aggregation_calibration(roots, staging, required=bool(pipeline.calibration))
 
     (staging / SUCCESS_MARKER).write_text(
         json.dumps(

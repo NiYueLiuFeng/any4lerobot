@@ -17,7 +17,7 @@ import socket
 import time
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from ego2lerobot.common.state import (
     commit_output,
@@ -29,6 +29,7 @@ from ego2lerobot.common.state import (
 )
 from ego2lerobot.common.types import ConversionTask, TaskResult
 from ego2lerobot.config import PipelineConfig
+from ego2lerobot.calibration import has_episode_calibration
 
 _CONFIG_CACHE: dict[str, tuple[float, PipelineConfig]] = {}
 
@@ -80,6 +81,10 @@ def process_task(
     host = socket.gethostname()
 
     if is_task_done(task):
+        if pipeline.calibration and not has_episode_calibration(task.output_path):
+            error = 'completed source lacks calibration; use a fresh conversion output directory'
+            write_task_log(log_dir, task, "failed", error=error)
+            return TaskResult(task_id=task.task_id, status="failed", output_path=str(task.output_path), error=error, host=host)
         write_task_log(log_dir, task, "skipped")
         return TaskResult(
             task_id=task.task_id,
@@ -94,6 +99,12 @@ def process_task(
     frames = 0
     try:
         pipeline.reader.validate(task.input_path)
+        source_attrs = pipeline.reader.read_episode_metadata(task.input_path)
+        if not isinstance(source_attrs, Mapping):
+            raise ValueError('reader episode metadata must be a mapping')
+        source_attrs = dict(source_attrs)
+        from ego2lerobot.calibration import resolve_episode_calibration
+        calibration = resolve_episode_calibration(pipeline, task.input_path, source_attrs)
 
         from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
@@ -145,7 +156,10 @@ def process_task(
         dataset.save_episode()
         dataset.finalize()
 
-        _write_conversion_meta(task, pipeline, staging, frames)
+        if calibration is not None:
+            from ego2lerobot.calibration import write_calibration_records
+            write_calibration_records(staging, {0: calibration})
+        _write_conversion_meta(task, pipeline, staging, frames, source_attrs=source_attrs)
 
         # Atomic commit: <output>.partial -> <output>, then write _SUCCESS.
         commit_output(task)
@@ -190,10 +204,18 @@ def process_task(
 
 
 def _write_conversion_meta(
-    task: ConversionTask, pipeline: PipelineConfig, staging: Path, frames: int
+    task: ConversionTask, pipeline: PipelineConfig, staging: Path, frames: int,
+    *, source_attrs: dict[str, Any] | None = None,
 ) -> None:
     """Record how this dataset was produced; harmless extra file in the root."""
 
+    source_attrs = source_attrs or {}
+    timestamp_sources = {
+        name: [source.name for source in spec.sources]
+        for name, spec in pipeline.mapping.features.items()
+        if name == "timestamp" or spec.dtype.startswith(("int", "uint"))
+        and ("timestamp" in name.lower() or any("timestamp" in source.name.lower() for source in spec.sources))
+    }
     payload = {
         "task_id": task.task_id,
         "input_path": str(task.input_path),
@@ -201,6 +223,14 @@ def _write_conversion_meta(
         "config_path": str(pipeline.source_path) if pipeline.source_path else None,
         "repo_id": pipeline.repo_id,
         "fps": pipeline.fps,
+        "source_fps": source_attrs.get("fps"),
+        "target_fps": pipeline.fps,
+        "time_axis": {
+            "mode": "provided_timestamp" if "timestamp" in pipeline.mapping.features else "frame_index_over_target_fps",
+            "resampled": False,
+            "source_declared_frames": source_attrs.get("total_frames"),
+            "timestamp_sources": timestamp_sources,
+        },
         "features": sorted(pipeline.mapping.features),
         "reader": pipeline.reader.describe(),
         "host": socket.gethostname(),

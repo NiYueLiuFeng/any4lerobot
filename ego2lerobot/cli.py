@@ -114,6 +114,8 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         flush=True,
     )
     print(f"[convert] output root: {args.output_root or pipeline.output_root}", flush=True)
+    if payload.get("reader_filter"):
+        print("[convert] reader filter: " + json.dumps(payload["reader_filter"], ensure_ascii=False), flush=True)
 
     if args.dry_run:
         for task in plan.tasks[:20]:
