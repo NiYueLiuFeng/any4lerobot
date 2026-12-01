@@ -173,6 +173,7 @@ class EgoEgoverseReaderTest(unittest.TestCase):
         tail_has_data: bool = False,
         with_images: bool = False,
         image_tail_varies: bool = False,
+        image_tail_broken: bool = False,
     ) -> None:
         """Write an episode whose arrays are longer than ``attrs.total_frames``."""
         group = zarr.open_group(path, mode="w")
@@ -187,7 +188,12 @@ class EgoEgoverseReaderTest(unittest.TestCase):
         group.create_array("obs_rgb_timestamps_ns", data=stamps)
         if with_images:
             payloads = [_jpeg_bytes(20 + 10 * i) for i in range(declared)]
-            if image_tail_varies:
+            if image_tail_broken:
+                # Preallocated slots holding raw bytes, as some exports leave.
+                payloads += [b"\x30\x98\x91\xc0\x7f\x7f\x00\x00"] * (
+                    frames - declared
+                )
+            elif image_tail_varies:
                 payloads += [_jpeg_bytes(200 + 10 * i) for i in range(declared, frames)]
             else:
                 # Padding repeats the last real frame, as EgoVerse preallocation does.
@@ -258,6 +264,29 @@ class EgoEgoverseReaderTest(unittest.TestCase):
         with self.assertWarns(UserWarning):
             records = list(reader.iter_frames(episode))
         self.assertEqual(len(records), 5)
+
+    def test_declared_total_frames_wins_over_broken_image_tail(self) -> None:
+        episode = self.root / "broken_image_tail"
+        self._write_padded_episode(
+            episode,
+            frames=5,
+            declared=3,
+            tail_has_data=True,
+            with_images=True,
+            image_tail_broken=True,
+        )
+        reader = make_reader(
+            {
+                "type": "ego_egoverse",
+                "arrays": {"pose": "right.obs_ee_pose"},
+                "images": {"cam": "images.front_1"},
+            }
+        )
+
+        with self.assertWarns(UserWarning):
+            records = list(reader.iter_frames(episode))
+        self.assertEqual(len(records), 3)
+        self.assertEqual(records[-1]["cam"].shape, (4, 4, 3))
 
     def test_declared_total_frames_shorter_than_real_data_is_ignored(self) -> None:
         episode = self.root / "not_padded"

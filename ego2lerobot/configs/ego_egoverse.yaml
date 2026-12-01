@@ -235,3 +235,15 @@ writer:
   # LeRobot's default libsvtav1; switch back to libsvtav1 for smaller files.
   use_videos: true
   vcodec: h264
+
+# Per-episode columns appended to meta/episodes/chunk-000/file-000.parquet
+# after LeRobot finalizes the dataset.  The layout mirrors EgoDemo:
+#   camera_intrinsics/<camera> = [fx, fy, cx, cy, 0, 0, 0, 0]
+# `source` is resolved against the first frame's reader attrs; EgoVerse stores
+# a 3x4 K under attrs.intrinsics.<camera>, which is reduced to that 8-vector.
+# An entry whose source is missing is skipped, so this sample (no calibration)
+# writes no such column; add `value: [fx, fy, cx, cy]` to supply a literal.
+episode_metadata:
+  camera_intrinsics/front:
+    source: attrs.intrinsics.front
+    format: intrinsics

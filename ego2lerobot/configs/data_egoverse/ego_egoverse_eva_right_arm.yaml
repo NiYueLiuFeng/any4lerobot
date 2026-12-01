@@ -1,0 +1,115 @@
+# EgoVerse eva_right_arm episodes (EVA single right arm).
+#
+# Only the right arm is recorded; the left.obs_* / left.cmd_* streams do not
+# exist.  All three cameras are still present (the left wrist camera is part of
+# the rig), so the image features are the same as for eva_bimanual.
+
+version: 1
+
+repo_id: ego/ego_verse_human
+output_root: /mnt/cloudrobo/sfs_turbo_wam/h00672373/data/ego-data-example/lerobot-ego-verse-human
+fps: 30
+robot_type: eva_right_arm
+
+task:
+  source: attrs.task_description
+  default: ego manipulation
+
+features:
+  observation.state:
+    dtype: float32
+    shape: [8]
+    sources: [obs.ee_pose_right, obs.gripper_right]
+    combine: concat
+    key_name:
+      [right_x, right_y, right_z, right_qx, right_qy, right_qz, right_qw,
+       right_gripper]
+    transforms:
+      - op: astype
+        dtype: float32
+
+  action:
+    dtype: float32
+    shape: [8]
+    sources: [obs.cmd_ee_pose_right, obs.cmd_gripper_right]
+    combine: concat
+    key_name:
+      [right_cmd_x, right_cmd_y, right_cmd_z,
+       right_cmd_qx, right_cmd_qy, right_cmd_qz, right_cmd_qw,
+       right_cmd_gripper]
+    transforms:
+      - op: astype
+        dtype: float32
+
+  observation.state.joints_right:
+    dtype: float32
+    shape: [6]
+    source: obs.joints_right
+    key_name: [j1, j2, j3, j4, j5, j6]
+    transforms:
+      - op: astype
+        dtype: float32
+
+  observation.images.front:
+    dtype: video
+    shape: [480, 640, 3]
+    source: cameras.front
+    key_name: [height, width, channels]
+    transforms:
+      - op: as_image
+        dtype: uint8
+        channel_order: HWC
+
+  observation.images.left_wrist:
+    dtype: video
+    shape: [480, 640, 3]
+    source: cameras.left_wrist
+    key_name: [height, width, channels]
+    transforms:
+      - op: as_image
+        dtype: uint8
+        channel_order: HWC
+
+  observation.images.right_wrist:
+    dtype: video
+    shape: [480, 640, 3]
+    source: cameras.right_wrist
+    key_name: [height, width, channels]
+    transforms:
+      - op: as_image
+        dtype: uint8
+        channel_order: HWC
+
+reader:
+  type: ego_egoverse
+  arrays:
+    obs.ee_pose_right: right.obs_ee_pose
+    obs.cmd_ee_pose_right: right.cmd_ee_pose
+    obs.joints_right: right.obs_joints
+    obs.gripper_right: right.obs_gripper
+    obs.cmd_gripper_right: right.cmd_gripper
+  images:
+    cameras.front: images.front_1
+    cameras.left_wrist: images.left_wrist
+    cameras.right_wrist: images.right_wrist
+  annotations: false
+  start: 0
+  stop: null
+  stride: 1
+  decode_images: true
+
+writer:
+  use_videos: true
+  vcodec: h264
+  image_writer_threads: 4
+
+episode_metadata:
+  camera_intrinsics/front:
+    source: attrs.intrinsics.front_1
+    format: intrinsics
+  camera_extrinsics/left_wrist:
+    source: attrs.extrinsics.left
+    format: extrinsics
+  camera_extrinsics/right_wrist:
+    source: attrs.extrinsics.right
+    format: extrinsics

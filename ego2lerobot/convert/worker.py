@@ -29,6 +29,9 @@ from ego2lerobot.common.state import (
 )
 from ego2lerobot.common.types import ConversionTask, TaskResult
 from ego2lerobot.config import PipelineConfig
+from ego2lerobot.mapping.config import resolve_path
+
+_EPISODES_GLOB = "meta/episodes/*/*.parquet"
 
 _CONFIG_CACHE: dict[str, tuple[float, PipelineConfig]] = {}
 
@@ -130,7 +133,13 @@ def process_task(
             dataset.add_frame(frame)
             frames += 1
 
+        # Episode-level values (camera calibration, operator ids, ...) live on
+        # the reader attrs, which are identical for every frame of an episode.
+        first_attrs: dict[str, Any] = {}
+
         for record in tqdm(pipeline.reader.iter_frames(task.input_path)):
+            if not first_attrs and isinstance(record.get("attrs"), dict):
+                first_attrs = record["attrs"]
             window.append(record)
             while len(window) > lookahead:
                 emit(window.popleft(), tuple(window))
@@ -144,6 +153,14 @@ def process_task(
 
         dataset.save_episode()
         dataset.finalize()
+
+        # LeRobot's episode writer has no hook for extra columns, and its
+        # from_pydict flush can only produce variable-size lists.  Rewrite the
+        # episodes parquet here, while it is still in staging, so the committed
+        # dataset carries EgoDemo-compatible fixed_size_list<float> columns.
+        _write_episode_metadata(
+            staging, _episode_metadata_values(pipeline, first_attrs)
+        )
 
         _write_conversion_meta(task, pipeline, staging, frames)
 
@@ -189,6 +206,148 @@ def process_task(
         )
 
 
+def _as_list(value: Any) -> list[Any] | None:
+    """Normalise a config/attrs value (list, tuple, ndarray) to a list."""
+
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    tolist = getattr(value, "tolist", None)
+    if callable(tolist):
+        converted = tolist()
+        return list(converted) if isinstance(converted, list) else None
+    return None
+
+
+def _format_episode_value(raw: Any, fmt: str) -> Any:
+    """Turn a resolved metadata value into the column's final form.
+
+    ``intrinsics`` follows the EgoDemo layout ``[fx, fy, cx, cy, 0, 0, 0, 0]``
+    and accepts a 3x4 K, a flat 4-vector (fx, fy, cx, cy) or an already padded
+    8-vector.  ``extrinsics`` accepts a 4x4 matrix or a flat 16-vector.
+    """
+
+    if fmt == "intrinsics":
+        values = _as_list(raw)
+        if values is None:
+            return None
+        if all(isinstance(item, (int, float)) for item in values):
+            floats = [float(item) for item in values]
+            if len(floats) == 4:
+                return floats + [0.0, 0.0, 0.0, 0.0]
+            return floats if len(floats) == 8 else None
+        rows = [_as_list(row) for row in values[:3]]
+        if len(rows) != 3 or any(row is None or len(row) < 3 for row in rows):
+            return None
+        return [
+            float(rows[0][0]),
+            float(rows[1][1]),
+            float(rows[0][2]),
+            float(rows[1][2]),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ]
+
+    if fmt == "extrinsics":
+        values = _as_list(raw)
+        if values is None:
+            return None
+        if all(isinstance(item, (int, float)) for item in values):
+            return [float(item) for item in values] if len(values) == 16 else None
+        rows = [_as_list(row) for row in values]
+        if len(rows) != 4 or any(row is None or len(row) != 4 for row in rows):
+            return None
+        return [float(item) for row in rows for item in row]
+
+    return raw
+
+
+def _episode_metadata_values(
+    pipeline: PipelineConfig, attrs: dict[str, Any]
+) -> list[tuple[str, Any, str]]:
+    """Resolve configured episode metadata against the first frame's attrs.
+
+    An entry with only ``source`` is skipped when the source is absent, so a
+    config can describe optional calibration without forcing every dataset to
+    carry it.  ``value`` is the literal fallback.
+    """
+
+    entries: list[tuple[str, Any, str]] = []
+    for key, spec in pipeline.episode_metadata.items():
+        raw = None
+        source = spec.get("source")
+        if source:
+            raw = resolve_path({"attrs": attrs}, str(source))
+        if raw is None:
+            raw = spec.get("value")
+        if raw is None:
+            continue
+        fmt = str(spec.get("format", "raw"))
+        values = _format_episode_value(raw, fmt)
+        if values is None:
+            continue
+        entries.append((key, values, fmt))
+    return entries
+
+
+def _episode_metadata_column(raw: Any, fmt: str):
+    """Build a one-row Arrow column reproducing the EgoDemo schema."""
+
+    import pyarrow as pa
+
+    if fmt == "intrinsics":
+        return pa.array([raw], type=pa.list_(pa.float32(), 8))
+    if fmt == "extrinsics":
+        return pa.array([raw], type=pa.list_(pa.float32(), 16))
+    values = _as_list(raw)
+    if values is None:
+        return pa.array([raw])
+    return pa.array([values])
+
+
+def _write_episode_metadata(staging: Path, entries: list[tuple[str, Any, str]]) -> None:
+    """Append per-episode columns to ``meta/episodes/*/*.parquet``.
+
+    Called after ``LeRobotDataset.finalize()`` (which flushes and closes the
+    parquet writer) and before the staging directory is committed, so the
+    rewrite is never visible as a half-written dataset.
+    """
+
+    if not entries:
+        return
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    for path in sorted(staging.glob(_EPISODES_GLOB)):
+        table = pq.read_table(path)
+        if table.num_rows != 1:
+            raise ValueError(
+                f"episode metadata expects one episode per dataset, but {path} "
+                f"has {table.num_rows} rows"
+            )
+
+        fields = list(table.schema)
+        arrays = [table.column(name) for name in table.schema.names]
+        names = set(table.schema.names)
+        for key, raw, fmt in entries:
+            if key in names:
+                continue
+            column = _episode_metadata_column(raw, fmt)
+            fields.append(pa.field(key, column.type))
+            arrays.append(column)
+            names.add(key)
+
+        if len(fields) == len(table.schema):
+            continue
+
+        rewritten = pa.Table.from_arrays(arrays, schema=pa.schema(fields))
+        tmp = path.with_name(path.name + ".tmp")
+        pq.write_table(rewritten, tmp, compression="snappy", use_dictionary=True)
+        tmp.replace(path)
+
+
 def _write_conversion_meta(
     task: ConversionTask, pipeline: PipelineConfig, staging: Path, frames: int
 ) -> None:
@@ -202,6 +361,7 @@ def _write_conversion_meta(
         "repo_id": pipeline.repo_id,
         "fps": pipeline.fps,
         "features": sorted(pipeline.mapping.features),
+        "episode_metadata": sorted(pipeline.episode_metadata),
         "reader": pipeline.reader.describe(),
         "host": socket.gethostname(),
     }

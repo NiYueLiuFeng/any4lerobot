@@ -371,9 +371,15 @@ def _write_data_file(item: dict[str, Any]) -> dict[str, Any]:
 
 def _write_episodes_file(item: dict[str, Any]) -> dict[str, Any]:
     import pandas as pd
+    import pyarrow as pa
+    import pyarrow.parquet as pq
     from lerobot.datasets.aggregate import update_meta_data
 
     src_path = Path(item["src_root"]) / item["src_rel"]
+    # Keep the source schema: pandas cannot represent fixed-size lists, so a
+    # plain read/write round-trip would turn camera_intrinsics/front_1 from
+    # fixed_size_list<float>[8] into list<float>.
+    source_schema = pq.read_schema(src_path)
     frame = pd.read_parquet(src_path)
 
     view = _MetaView(
@@ -403,7 +409,26 @@ def _write_episodes_file(item: dict[str, Any]) -> dict[str, Any]:
 
     out = Path(item["dst_path"])
     out.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_parquet(out)
+
+    table = pa.Table.from_pandas(frame, preserve_index=False)
+    fields, arrays = [], []
+    for name in table.schema.names:
+        column = table.column(name)
+        if name in source_schema.names:
+            original = source_schema.field(name).type
+            if not column.type.equals(original):
+                try:
+                    column = column.cast(original)
+                except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
+                    pass
+        fields.append(pa.field(name, column.type))
+        arrays.append(column)
+    pq.write_table(
+        pa.Table.from_arrays(arrays, schema=pa.schema(fields)),
+        out,
+        compression="snappy",
+        use_dictionary=True,
+    )
     return {"kind": "episodes", "rows": int(len(frame)), "path": str(out)}
 
 

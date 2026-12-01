@@ -710,6 +710,137 @@ class ReaderAndWorkerTest(unittest.TestCase):
         self.assertFalse(state.partial_path(task.output_path).exists())
         self.assertTrue((Path(task.output_path) / "_conversion.json").is_file())
 
+    def _config_with_episode_metadata(self, section: dict, name: str) -> Path:
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        config["episode_metadata"] = section
+        path = self.root / name
+        path.write_text(json.dumps(config), encoding="utf-8")
+        return path
+
+    def test_worker_writes_episode_metadata_columns(self) -> None:
+        """Episode metadata must land in the episodes parquet, EgoDemo-style."""
+
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from ego2lerobot.convert.worker import process_batch
+
+        config_path = self._config_with_episode_metadata(
+            {
+                "camera_intrinsics/front_1": {
+                    "format": "intrinsics",
+                    "value": [800.0, 810.0, 320.0, 240.0],
+                },
+                "operator_id": {"value": "op-7"},
+            },
+            "pipeline_meta.json",
+        )
+        task = ConversionTask("meta", self.h5_path, self.output / "meta")
+        results = process_batch([task], {"config_path": str(config_path)})
+        self.assertEqual(results[0].status, "ok", results[0].error)
+
+        path = Path(task.output_path) / "meta/episodes/chunk-000/file-000.parquet"
+        table = pq.read_table(path)
+        self.assertEqual(
+            table.schema.field("camera_intrinsics/front_1").type,
+            pa.list_(pa.float32(), 8),
+        )
+        self.assertEqual(
+            table.column("camera_intrinsics/front_1")[0].as_py(),
+            [800.0, 810.0, 320.0, 240.0, 0.0, 0.0, 0.0, 0.0],
+        )
+        self.assertEqual(table.column("operator_id")[0].as_py(), "op-7")
+
+    def test_aggregate_episodes_rewrite_keeps_metadata_types(self) -> None:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from ego2lerobot.convert.aggregate_raydata import _write_episodes_file
+        from ego2lerobot.convert.worker import process_batch
+
+        config_path = self._config_with_episode_metadata(
+            {
+                "camera_intrinsics/front_1": {
+                    "format": "intrinsics",
+                    "value": [1.0, 2.0, 3.0, 4.0],
+                }
+            },
+            "pipeline_agg.json",
+        )
+        task = ConversionTask("agg", self.h5_path, self.output / "agg")
+        result = process_batch([task], {"config_path": str(config_path)})[0]
+        self.assertEqual(result.status, "ok", result.error)
+
+        dst = self.root / "aggregated_episodes.parquet"
+        _write_episodes_file(
+            {
+                "src_root": str(task.output_path),
+                "src_rel": "meta/episodes/chunk-000/file-000.parquet",
+                "dst_path": str(dst),
+                "frame_offset": 0,
+                "episode_offset": 0,
+                "src_chunk": 0,
+                "src_file": 0,
+                "dst_data_chunk": 0,
+                "dst_data_file": 0,
+                "meta_chunk": 0,
+                "meta_file": 0,
+            }
+        )
+        table = pq.read_table(dst)
+        self.assertEqual(
+            table.schema.field("camera_intrinsics/front_1").type,
+            pa.list_(pa.float32(), 8),
+        )
+
+    def test_episode_metadata_resolves_attrs_with_literal_fallback(self) -> None:
+        from ego2lerobot.convert.worker import _episode_metadata_values
+
+        config_path = self._config_with_episode_metadata(
+            {
+                "camera_intrinsics/front_1": {
+                    "source": "attrs.intrinsics.front_1",
+                    "format": "intrinsics",
+                    "value": [1.0, 2.0, 3.0, 4.0],
+                },
+                "camera_extrinsics/front_1": {
+                    "source": "attrs.extrinsics.front_1",
+                    "format": "extrinsics",
+                },
+            },
+            "pipeline_attrs.json",
+        )
+        pipeline = PipelineConfig.load(config_path)
+
+        attrs = {
+            "intrinsics": {
+                "front_1": [[700.0, 0.0, 320.0], [0.0, 705.0, 240.0], [0.0, 0.0, 1.0]]
+            },
+            "extrinsics": {"front_1": np.eye(4, dtype=np.float32).tolist()},
+        }
+        entries = {
+            key: values for key, values, _ in _episode_metadata_values(pipeline, attrs)
+        }
+        self.assertEqual(
+            entries["camera_intrinsics/front_1"],
+            [700.0, 705.0, 320.0, 240.0, 0.0, 0.0, 0.0, 0.0],
+        )
+        self.assertEqual(
+            entries["camera_extrinsics/front_1"],
+            [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        )
+
+        # No calibration in attrs: the literal fallback fills the intrinsics
+        # entry (4 values padded to 8), the source-only entry is skipped.
+        fallback = {
+            key: values for key, values, _ in _episode_metadata_values(pipeline, {})
+        }
+        self.assertEqual(
+            fallback["camera_intrinsics/front_1"],
+            [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0],
+        )
+        self.assertNotIn("camera_extrinsics/front_1", fallback)
+
 
 class StateTest(unittest.TestCase):
     """Commit behaviour on file systems that reject rename(2)."""
@@ -787,7 +918,20 @@ class StateTest(unittest.TestCase):
 class PipelineConfigTest(unittest.TestCase):
     def test_example_configs_load(self) -> None:
         config_dir = Path(__file__).resolve().parents[1] / "configs"
-        for name in ("ego_h5.yaml", "ego_mcap.yaml", "ego_egoverse.yaml"):
+        for name in (
+            "ego_h5.yaml",
+            "ego_mcap.yaml",
+            "ego_egoverse.yaml",
+            "data_egoverse/ego_egoverse_yam.yaml",
+            "data_egoverse/ego_egoverse_yam_848.yaml",
+            "data_egoverse/ego_egoverse_eva.yaml",
+            "data_egoverse/ego_egoverse_eva_right_arm.yaml",
+            "data_egoverse/ego_egoverse_human_bimanual.yaml",
+            "data_egoverse/ego_egoverse_human_bimanual_360x640.yaml",
+            "data_egoverse/ego_egoverse_human_bimanual_720x1280.yaml",
+            "data_egoverse/ego_egoverse_human_left_arm.yaml",
+            "data_egoverse/ego_egoverse_human_right_arm.yaml",
+        ):
             pipeline = PipelineConfig.load(config_dir / name)
             self.assertGreater(pipeline.fps, 0)
             self.assertTrue(pipeline.mapping.features)
@@ -804,6 +948,48 @@ class PipelineConfigTest(unittest.TestCase):
                     "unexpected": True,
                 }
             )
+
+    def test_episode_metadata_section(self) -> None:
+        payload = {
+            "repo_id": "ego/test",
+            "fps": 10,
+            "features": {"x": {"dtype": "float32", "source": "a"}},
+            "reader": {"type": "h5", "arrays": {"a": "/a"}},
+            "episode_metadata": {
+                "camera_intrinsics/front_1": {
+                    "source": "attrs.intrinsics.front_1",
+                    "format": "intrinsics",
+                },
+                "operator_id": {"value": "op-7"},
+            },
+        }
+        pipeline = PipelineConfig.from_dict(payload)
+        self.assertEqual(
+            sorted(pipeline.episode_metadata),
+            ["camera_intrinsics/front_1", "operator_id"],
+        )
+        self.assertEqual(
+            pipeline.describe()["episode_metadata"],
+            ["camera_intrinsics/front_1", "operator_id"],
+        )
+
+    def test_episode_metadata_rejects_invalid_entries(self) -> None:
+        base = {
+            "repo_id": "ego/test",
+            "fps": 10,
+            "features": {"x": {"dtype": "float32", "source": "a"}},
+            "reader": {"type": "h5", "arrays": {"a": "/a"}},
+        }
+        invalid = [
+            {"camera_intrinsics/x": {"format": "intrinsics"}},  # no source/value
+            {"camera_intrinsics/x": {"value": [1.0, 2.0], "format": "bogus"}},
+            {"camera_intrinsics/x": {"value": "not-a-sequence", "format": "intrinsics"}},
+            {"episode_index": {"value": 1}},  # reserved column
+            {"stats/x": {"value": 1}},  # reserved prefix
+        ]
+        for section in invalid:
+            with self.assertRaises(PipelineConfigError):
+                PipelineConfig.from_dict(dict(base, episode_metadata=section))
 
     def test_video_feature_requires_use_videos(self) -> None:
         payload = {

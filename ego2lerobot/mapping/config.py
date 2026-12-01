@@ -760,12 +760,32 @@ _TRANSFORMS: dict[str, Callable[..., Any]] = {
     "as_image": _as_image,
 }
 
+#: Public names for the two op sets, so tools that edit datasets in place can
+#: validate a transform list without reaching into the private tables.
+TRANSFORM_OPS = frozenset(_TRANSFORMS)
+TEMPORAL_TRANSFORM_OPS = frozenset(_TEMPORAL_OPS)
+
+
+def resolve_path(record: Any, path: str) -> Any:
+    """Look up a dotted path, returning ``None`` when any segment is missing.
+
+    The worker uses this to pull episode-level values (camera calibration)
+    out of the first frame's reader attrs without touching the private
+    ``_MISSING`` sentinel.
+    """
+
+    value = _lookup(record, path)
+    return None if value is _MISSING else value
+
 
 __all__ = [
     "FeatureSpec",
     "MappingConfig",
     "MappingError",
     "SourceSpec",
+    "TEMPORAL_TRANSFORM_OPS",
+    "TRANSFORM_OPS",
     "TransformSpec",
     "apply_transform",
+    "resolve_path",
 ]

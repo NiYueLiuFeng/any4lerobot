@@ -386,6 +386,18 @@ def _trim_padding(
         return total
 
     if not _tail_is_padding(streams, declared_total, total):
+        # Some exports preallocate the image slots with raw bytes that are not
+        # an encoded frame while the numeric streams keep plausible values, so
+        # the tail looks like data but can never be decoded.  There the
+        # declaration is the only usable length.
+        if _image_tail_is_broken(streams, declared_total, total):
+            warnings.warn(
+                f"{base}: attrs.total_frames={declared_total} is shorter than the "
+                f"arrays ({total} frames) and the extra image rows are not "
+                "decodable; using attrs.total_frames",
+                stacklevel=3,
+            )
+            return declared_total
         warnings.warn(
             f"{base}: attrs.total_frames={declared_total} is shorter than the "
             f"arrays ({total} frames) but the extra rows hold data; using the "
@@ -421,6 +433,39 @@ def _tail_is_padding(
         if not check(node, start, stop):
             return False
     return True
+
+
+#: Rows probed when deciding whether an image tail is decodable at all.
+_BROKEN_PROBE_ROWS = 4
+
+
+def _image_tail_is_broken(
+    streams: Mapping[str, tuple[Any, str]], start: int, stop: int
+) -> bool:
+    """Return True when encoded-image rows after ``start`` cannot be decoded.
+
+    A few EgoVerse exports leave the preallocated image slots holding raw bytes
+    that are neither empty nor an encoded frame.  Such rows can never be
+    converted, so the declared length is the real one even though the numeric
+    streams look like they hold data.
+    """
+    for node, kind in streams.values():
+        if kind != _IMAGE or getattr(node, "ndim", None) == 0:
+            continue  # not a time-indexed image stream
+        probe_stop = min(start + _BROKEN_PROBE_ROWS, stop)
+        try:
+            rows = node[start:probe_stop]
+        except Exception:
+            return False  # cannot inspect -> keep the earlier decision
+        for value in rows:
+            value = _unwrap(value)
+            if _is_empty_value(value):
+                continue  # empty slots are padding, not broken frames
+            try:
+                _decode_image(value, "tail")
+            except Exception:
+                return True
+    return False
 
 
 def _numeric_tail_is_zero(node: Any, start: int, stop: int) -> bool:

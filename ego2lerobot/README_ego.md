@@ -97,10 +97,15 @@ reader:
 writer:
   use_videos: false
   image_writer_threads: 2
+
+# 每个 episode 一行的元数据，写进 meta/episodes/*.parquet（见 1.7）
+episode_metadata:
+  camera_intrinsics/front:              # 列名 = 相机名，与 observation.images.front 对齐
+    source: attrs.intrinsics.front_1    # 缺失时跳过这一列
 ```
 
 `PipelineConfig` 允许的顶层键是固定的（`config.py:48`）：
-`version`、`fps`、`robot_type`、`task`、`features`、`reader`、`repo_id`、`output_root`、`writer`、`aggregate`。
+`version`、`fps`、`robot_type`、`task`、`features`、`reader`、`repo_id`、`output_root`、`writer`、`aggregate`、`episode_metadata`。
 多写一个未知键会直接报错，这是有意的严格校验。
 
 ### 1.2 `features` 的每个字段
@@ -313,6 +318,82 @@ observation.state.hand_world:
     - {op: astype, dtype: float32}
 ```
 
+### 1.7 每个 episode 的元数据（相机内参/外参）
+
+逐帧 feature 写的是 `data/*.parquet`；而相机标定这类**每个 episode 一份**的值应写进
+`meta/episodes/chunk-000/file-000.parquet`（每个 episode 一行），和 reference 的
+EgoDemo 数据集一致：
+
+```yaml
+episode_metadata:
+  camera_intrinsics/front:              # key 里的相机名与 feature 对应：
+    source: attrs.intrinsics.front_1    #   observation.images.front
+    format: intrinsics                  # 3x4 K -> [fx, fy, cx, cy, 0, 0, 0, 0]
+  camera_extrinsics/front:
+    source: attrs.extrinsics.front_1    # 可省略；EgoVerse 里是可选的 4x4
+    format: extrinsics                  # 4x4 -> 16 个 float（行优先）
+```
+
+列名（`/` 后面的相机名）由配置决定，建议与 `observation.images.*` 的后缀保持一致
+（`observation.images.right_wrist` → `camera_intrinsics/right_wrist`），这样按
+`observation.images.<cam>` 就能找到对应标定；`source` 才是 zarr 里的原始键名
+（例如 `attrs.intrinsics.front_1`）。
+
+- `source` 在第一帧的 reader attrs 上解析；EgoVerse 的 `attrs.intrinsics` 是
+  `{camera_key: 3x4 K}`，`attrs.extrinsics` 是 `{camera_key: 4x4}` 或 `None`。
+- `value` 是字面兜底：当 source 缺失时使用。例如样本 episode 没有标定，
+  可以写 `value: [fx, fy, cx, cy]`（4 个值会自动补成 8 个）。只给 `source`
+  不给 `value` 时，缺标定的 episode 直接跳过这一列，不会写错数据。
+- 写入发生在 `LeRobotDataset.finalize()` 之后、staging 目录 commit 之前，
+  用 pyarrow 重写 episodes 文件，因此列类型是
+  `fixed_size_list<element: float>[8]`（内参）/ `[16]`（外参），与 EgoDemo 相同。
+  LeRobot 自身的 `meta.save_episode` 只能写出变长 `list<double>`。
+- 聚合阶段（`convert/aggregate_raydata.py`）重写 episodes 文件时会按源 schema
+  把列 cast 回去，所以 `--aggregate` 之后类型仍然是 fixed-size list。
+- 列名就是 config 里的 key，读取时直接按列名取：
+
+```python
+from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
+
+meta = LeRobotDatasetMetadata("ego/my_dataset", root="/data/lerobot/my_episode")
+meta.episodes[0]["camera_intrinsics/front"]
+```
+
+当前 worker 每个 dataset 只写一个 episode，因此 episodes parquet 只有一行；
+`episode_metadata` 的值会原样写到这一行。
+
+### 1.8 EgoVerse 示例配置一览
+
+一个 EgoVerse 目录里可能混着多种本体和分辨率。feature 集合不同的 episode
+不能写进同一个 LeRobot 数据集，因此按 `(embodiment, 前端分辨率)` 分组，每组一份配置。
+下表中除 `ego_egoverse.yaml`（样本配置，位于 `configs/`）外，都在
+`ego2lerobot/configs/data_egoverse/` 下：
+
+| 配置 | 本体 | 相机 | state / action | episode_metadata |
+|---|---|---|---|---|
+| `ego_egoverse.yaml` | aria（样本） | 1 | — | 内参 front |
+| `ego_egoverse_yam.yaml` | `yam_bimanual` 480x640 | front + 双 wrist | 16 维（双 ee+gripper）+ joints_left/right[6] | 内参 front、外参 front |
+| `ego_egoverse_yam_848.yaml` | `yam_bimanual` 480x848 | 同上 | 同上 | 同上 |
+| `ego_egoverse_eva.yaml` | `eva_bimanual` 480x640 | front + 双 wrist | 16 维 + joints_left/right[6] | 内参 front、外参 left_wrist/right_wrist |
+| `ego_egoverse_eva_right_arm.yaml` | `eva_right_arm` 480x640 | front + 双 wrist | 8 维（右 ee+gripper）+ joints_right[6] | 同上 |
+| `ego_egoverse_human_bimanual.yaml` | `human_bimanual` 480x640 | front | 14 维（左右 ee，`state_to_action`） | 内参 front |
+| `ego_egoverse_human_bimanual_360x640.yaml` | 同上，360x640 | front | 同上 | 同上 |
+| `ego_egoverse_human_bimanual_720x1280.yaml` | 同上，720x1280 | front | 同上 | 同上 |
+| `ego_egoverse_human_left_arm.yaml` | `human_left_arm` 480x640 | front | 7 维（左 ee） | 同上 |
+| `ego_egoverse_human_right_arm.yaml` | `human_right_arm` 480x640 | front | 7 维（右 ee） | 同上 |
+
+几点约定：
+
+- **按分辨率拆配置而不是 resize**：内参的 `cx` 随原生宽度变化，缩放会让
+  `camera_intrinsics/front` 失效。
+- **人类 episode 没有 `cmd_*`**：`action` 用 `state_to_action` 取下一帧 ee pose，
+  末帧钳制为自身（见 1.6）。
+- **单臂本体只取活跃那只手的字段**：人类单臂 episode 里另一只手的位姿是近零填充，
+  机器人单臂本体则根本没有对侧数组。
+- 不同 lab 的 ee pose 量纲/坐标约定不同（例如 `human_left_arm` 样本的绝对幅值约
+  110，而 `human_right_arm` 约 4），转换只做 dtype 对齐，不做归一化；训练前按
+  episode 检查数值范围。
+
 ---
 
 ## 2. 是否需要重写 Reader
@@ -362,6 +443,20 @@ class EpisodeReader(ABC):
 - `validate()` 做便宜的预检即可：后缀/目录存在、关键文件存在、各流帧数一致。真正解码放在 `iter_frames()`。
 - `accepts_input()`（`readers/base.py`）默认接受所有候选文件。若容器内部也有同名元数据文件（Zarr v3 的每个 array 目录都含 `zarr.json`），重写它只接受真正的 episode 根，否则 discovery 会把数组节点也当成 episode。
 - 失败时抛带路径的异常；`convert/worker.py` 会写 `<output>.failed.json` 并继续其它任务。
+
+#### EgoVerse 帧数如何确定（`ego_egoverse`）
+
+各流的数组长度可能大于真实帧数（预分配），以 `attrs.total_frames` 为准的判定顺序：
+
+1. 数组长度一致时取该长度；`total_frames` 缺省或等于数组长度则直接采用。
+2. `total_frames` 更短且尾部"可验证为 padding"（数值全零/NaN、图像为空或重复最后
+   一帧）→ 截断到 `total_frames`。
+3. `total_frames` 更短、尾部数值有数据，但**图像槽位是解不出来的裸字节**
+   （部分导出会留下 8 字节指针样垃圾）→ 仍取 `total_frames`，因为多出来的帧
+   根本无法转换。
+4. 其余情况（尾部确实是有效数据）→ 采用数组长度并给出 warning。
+
+每种判定都会打印一条 `UserWarning`，转换日志里能直接看到该 episode 实际用了多少帧。
 
 ### 2.3 注册新 reader
 
@@ -943,6 +1038,7 @@ python -m ego2lerobot convert \
 - 文件发现与 task 构建：`common/discovery.py:237`、`convert/run.py:56`
 - 可直接参考的非 h5/mcap 读取示例（Zarr）：`demo/egoverse_demo.py`
 - 示例配置：`configs/ego_h5.yaml`、`configs/ego_mcap.yaml`、`configs/ego_egoverse.yaml`
+- EgoVerse 各本体/分辨率成品配置：`configs/data_egoverse/`（见 1.8）
 
 
 ## demo代码测试

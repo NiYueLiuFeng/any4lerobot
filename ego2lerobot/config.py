@@ -56,7 +56,70 @@ _PIPELINE_KEYS = {
     "output_root",
     "writer",
     "aggregate",
+    "episode_metadata",
 }
+
+#: How an ``episode_metadata`` entry turns its resolved value into a column.
+#: ``intrinsics`` accepts a 3x4 K (or a flat 4/8-vector) and writes the
+#: EgoDemo-compatible ``[fx, fy, cx, cy, 0, 0, 0, 0]``; ``extrinsics`` accepts
+#: a 4x4 matrix (or a flat 16-vector); ``raw`` writes the value untouched.
+_EPISODE_METADATA_FORMATS = {"raw", "intrinsics", "extrinsics"}
+
+#: Columns LeRobot owns in ``meta/episodes/*.parquet``.  Writing them from a
+#: config would corrupt the episode bookkeeping.
+_EPISODE_METADATA_RESERVED = {
+    "episode_index",
+    "tasks",
+    "length",
+    "dataset_from_index",
+    "dataset_to_index",
+}
+
+
+def _episode_metadata_section(value: Any) -> dict[str, dict[str, Any]]:
+    """Validate the optional ``episode_metadata`` section."""
+
+    section = _optional_mapping(value, "episode_metadata")
+    allowed = {"source", "format", "value"}
+    for key, spec in section.items():
+        if not isinstance(key, str) or not key.strip():
+            raise PipelineConfigError("episode_metadata keys must be non-empty strings")
+        if key in _EPISODE_METADATA_RESERVED or key.startswith(
+            ("meta/", "stats/", "data/", "videos/")
+        ):
+            raise PipelineConfigError(
+                f"episode_metadata key {key!r} is reserved by LeRobot"
+            )
+        if not isinstance(spec, dict):
+            raise PipelineConfigError(f"episode_metadata.{key} must be a mapping")
+        unknown = set(spec) - allowed
+        if unknown:
+            raise PipelineConfigError(
+                f"unknown episode_metadata keys for {key}: {sorted(unknown)}"
+            )
+        source = spec.get("source")
+        if source is not None and (not isinstance(source, str) or not source.strip()):
+            raise PipelineConfigError(f"episode_metadata.{key}.source must be a path")
+        if source is None and "value" not in spec:
+            raise PipelineConfigError(
+                f"episode_metadata.{key} needs 'source' or 'value'"
+            )
+        fmt = spec.get("format", "raw")
+        if fmt not in _EPISODE_METADATA_FORMATS:
+            raise PipelineConfigError(
+                f"episode_metadata.{key}.format must be one of "
+                f"{sorted(_EPISODE_METADATA_FORMATS)}"
+            )
+        literal = spec.get("value")
+        if (
+            literal is not None
+            and fmt in {"intrinsics", "extrinsics"}
+            and not isinstance(literal, (list, tuple))
+        ):
+            raise PipelineConfigError(
+                f"episode_metadata.{key}.value must be a sequence for format {fmt!r}"
+            )
+    return {str(key): dict(spec) for key, spec in section.items()}
 
 
 class PipelineConfigError(ValueError):
@@ -80,6 +143,7 @@ class PipelineConfig:
     output_root: Path
     writer: dict[str, Any] = field(default_factory=dict)
     aggregate: dict[str, Any] = field(default_factory=dict)
+    episode_metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
     source_path: Path | None = None
 
     # ------------------------------------------------------------------ load
@@ -140,6 +204,7 @@ class PipelineConfig:
 
         writer = _optional_mapping(payload.get("writer"), "writer")
         aggregate = _optional_mapping(payload.get("aggregate"), "aggregate")
+        episode_metadata = _episode_metadata_section(payload.get("episode_metadata"))
         unknown_aggregate = set(aggregate) - {"repo_id", "output_root"}
         if unknown_aggregate:
             raise PipelineConfigError(f"unknown aggregate keys: {sorted(unknown_aggregate)}")
@@ -164,6 +229,7 @@ class PipelineConfig:
             output_root=Path(output_root).expanduser(),
             writer=writer,
             aggregate=aggregate,
+            episode_metadata=episode_metadata,
             source_path=source_path,
         )
 
@@ -215,6 +281,7 @@ class PipelineConfig:
             "features": sorted(self.mapping.features),
             "reader": self.reader.describe(),
             "writer": self.writer_kwargs(),
+            "episode_metadata": sorted(self.episode_metadata),
             "aggregate": {
                 "repo_id": self.aggregate_repo_id,
                 "output_root": str(self.aggregate_output_root),

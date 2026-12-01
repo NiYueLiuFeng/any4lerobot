@@ -1,0 +1,83 @@
+paths:
+  source_root: /mnt/cloudrobo/sfs_turbo_wam/h00672373/data/ego-data-example/more-ego-example/lerobot-EgoDemo
+  curated_root: /mnt/cloudrobo/sfs_turbo_wam/h00672373/data/ego-data-example/more-ego-example/new-lerobot-egodemo_Wipe-water-stains-from-mirror-edge
+
+dataset:
+  name: ego
+  repo_id: 84387bab-4493-44bf-9bac-824e642a9e63
+  subdir: lerobot-EgoDemo_Wipe-water-stains-from-mirror-edge
+  adapter: lerobot_v3
+  robot_type: ego_egoverse
+
+# 位姿字段都是 “position + rotation” 两列：
+#   *_world           一/多个关键点的位置（x, y, z）
+#   *_world_rotation  同一组关键点的四元数 [qw, qx, qy, qz]
+#   *_camera_position / *_camera_rotation 相机位姿的同款拆分
+#
+# combine: concat + axis: -1 沿最后一维拼接，位置和旋转按行一一对应：
+#   hand_*_world   [21, 3] + [21, 4] -> [21, 7]，第 j 行 = 第 j 个关节的位姿
+#   head_world     [1, 3]  + [1, 4]  -> [1, 7]
+#   head_*_camera_position [3] + [4] -> [7]
+# 不需要再转置。输出沿用位置列的名字（与源数据的消费方保持一致）。
+transforms:
+  # 左手：hand_left_world + hand_left_world_rotation -> [21, 7]
+  - input: [observation.state.hand_left_world, observation.state.hand_left_world_rotation]
+    output: observation.state.hand_left_world
+    combine: concat
+    axis: -1
+    transforms:
+      - op: astype
+        dtype: float32
+
+  # 右手：hand_right_world + hand_right_world_rotation -> [21, 7]
+  - input: [observation.state.hand_right_world, observation.state.hand_right_world_rotation]
+    output: observation.state.hand_right_world
+    combine: concat
+    axis: -1
+    transforms:
+      - op: astype
+        dtype: float32
+
+  # 头部：head_world + head_world_rotation -> [1, 7]
+  - input: [observation.state.head_world, observation.state.head_world_rotation]
+    output: observation.state.head_world_pose
+    combine: concat
+    axis: -1
+    transforms:
+      - op: astype
+        dtype: float32
+
+  # 左目相机：head_left_camera_position + head_left_camera_rotation -> [7]
+  - input: [observation.state.head_left_camera_position, observation.state.head_left_camera_rotation]
+    output: observation.state.head_left_camera_pose
+    combine: concat
+    axis: -1
+    transforms:
+      - op: astype
+        dtype: float32
+
+  # 右目相机：head_right_camera_position + head_right_camera_rotation -> [7]
+  - input: [observation.state.head_right_camera_position, observation.state.head_right_camera_rotation]
+    output: observation.state.head_right_camera_pose
+    combine: concat
+    axis: -1
+    transforms:
+      - op: astype
+        dtype: float32
+
+# 相机外参写入 meta/episodes（每个 episode 一条）：
+#   camera_extrinsics/<camera> = 4x4 行优先展平的 16 个 float32
+#   T_wc（camera_to_world），取该 episode 首帧的相机位姿；
+#   与 ego2lerobot 的 episode_metadata format: extrinsics 一致。
+# 内参 camera_intrinsics/<camera> 由源数据复制而来，不在这里处理。
+# 只有 head_left / head_right 有位姿数据；wrist 相机没有外参。
+episode_metadata:
+  camera_extrinsics/head_left:
+    input: observation.state.head_left_camera_pose
+    format: extrinsics
+    frame: first
+
+  camera_extrinsics/head_right:
+    input: observation.state.head_right_camera_pose
+    format: extrinsics
+    frame: first

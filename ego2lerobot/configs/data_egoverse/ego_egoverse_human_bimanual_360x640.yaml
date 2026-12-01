@@ -1,0 +1,88 @@
+# EgoVerse human_bimanual episodes (human demonstration, single front camera).
+#
+# Human episodes have no cmd_* streams and no joints/grippers:
+#   left/right.obs_ee_pose   (T, 7)   xyz + quaternion, float32 or float64
+#   left/right.obs_keypoints (T, 63)  21 keypoints * xyz (not imported here)
+#   left/right.obs_wrist_pose (T, 7)  (not imported here)
+#   obs_head_pose            (T, 7)   (not imported here)
+#   images.front_1           (T,)     JPEG
+#
+# There is nothing to imitate but the trajectory itself, so action is the next
+# frame's end-effector pose (action[t] = state[t+1], clamped on the last frame),
+# which is the usual choice when using demonstrations as a target.
+#
+# Front-camera resolution for this variant: 360x640.  The other sizes have
+# sibling configs (*_bimanual.yaml for 480x640, *_720x1280.yaml for 720x1280)
+# so the stored intrinsics stay valid (no resizing is applied).
+
+version: 1
+
+repo_id: ego/ego_verse_human
+output_root: /mnt/cloudrobo/sfs_turbo_wam/h00672373/data/ego-data-example/lerobot-ego-verse-human
+fps: 30
+robot_type: human_bimanual
+
+task:
+  source: attrs.task_description
+  default: ego manipulation
+
+features:
+  observation.state:
+    dtype: float32
+    shape: [14]
+    sources: [obs.ee_pose_left, obs.ee_pose_right]
+    combine: concat
+    key_name:
+      [left_x, left_y, left_z, left_qx, left_qy, left_qz, left_qw,
+       right_x, right_y, right_z, right_qx, right_qy, right_qz, right_qw]
+    transforms:
+      - op: astype
+        dtype: float32
+
+  action:
+    dtype: float32
+    shape: [14]
+    sources: [obs.ee_pose_left, obs.ee_pose_right]
+    combine: concat
+    key_name:
+      [left_next_x, left_next_y, left_next_z,
+       left_next_qx, left_next_qy, left_next_qz, left_next_qw,
+       right_next_x, right_next_y, right_next_z,
+       right_next_qx, right_next_qy, right_next_qz, right_next_qw]
+    transforms:
+      - op: state_to_action    # action[t] = state[t+1], clamped at the end
+      - op: astype
+        dtype: float32
+
+  observation.images.front:
+    dtype: video
+    shape: [360, 640, 3]
+    source: cameras.front
+    key_name: [height, width, channels]
+    transforms:
+      - op: as_image
+        dtype: uint8
+        channel_order: HWC
+
+reader:
+  type: ego_egoverse
+  arrays:
+    obs.ee_pose_left: left.obs_ee_pose
+    obs.ee_pose_right: right.obs_ee_pose
+  images:
+    cameras.front: images.front_1
+  annotations: false
+  start: 0
+  stop: null
+  stride: 1
+  decode_images: true
+
+writer:
+  use_videos: true
+  vcodec: h264
+  image_writer_threads: 4
+
+episode_metadata:
+  camera_intrinsics/front:
+    source: attrs.intrinsics.front_1
+    format: intrinsics
