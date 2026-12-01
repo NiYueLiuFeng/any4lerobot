@@ -1,0 +1,299 @@
+# EgoVerse 20261009：顶层 fps 为目标帧率；reader.filter 中的 fps 仅筛选源数据，可选。
+# 保留全部源 feature、选中帧及顺序，不抽帧、不插值；不同字段集合/维度分别配置。
+# 人体 action 全零；机器人 action=每臂 cmd_joints[6]+cmd_gripper[1]。
+# 不生成存在标签，不为缺失观测补零；浮点转 float32，纳秒时间戳保留 int64。
+# 源 fps 和目标 fps 记入 _conversion.json；标准标定按 episode 写入 meta/episodes/chunk-*/file-*.parquet 的 calibration JSON 字符串列。
+
+version: 1
+repo_id: ego_20261009/human_bimanual_480x640_30fps_with_rgb_timestamp_with_aria_keypoints
+output_root: /mnt/cloudrobo/sfs_turbo_wam/f00852080/project/output/egoverse_20261009_30fps_video/human_bimanual_480x640_30fps_with_rgb_timestamp_with_aria_keypoints/episodes
+fps: 30
+robot_type: human_bimanual
+task:
+  source: [attrs.task_description, attrs.task_name]
+  default: human_bimanual manipulation
+  transforms:
+  - op: to_string
+    default: human_bimanual manipulation
+features:
+  observation.images.front:
+    dtype: video
+    shape: [480, 640, 3]
+    source: images.front_1
+    key_name: [height, width, channels]
+    transforms:
+    - op: as_image
+      dtype: uint8
+      channel_order: HWC
+  observation.states.hand_aria_keypoints_left:
+    dtype: float32
+    shape: [21, 3]
+    source: left.obs_aria_keypoints
+    transforms:
+    - op: astype
+      dtype: float32
+    - op: reshape
+      shape: [21, 3]
+    key_name:
+    - [left_thumb_tip_x, left_thumb_tip_y, left_thumb_tip_z]
+    - [left_index_tip_x, left_index_tip_y, left_index_tip_z]
+    - [left_middle_tip_x, left_middle_tip_y, left_middle_tip_z]
+    - [left_ring_tip_x, left_ring_tip_y, left_ring_tip_z]
+    - [left_little_tip_x, left_little_tip_y, left_little_tip_z]
+    - [left_wrist_x, left_wrist_y, left_wrist_z]
+    - [left_thumb_mcp_x, left_thumb_mcp_y, left_thumb_mcp_z]
+    - [left_thumb_ip_x, left_thumb_ip_y, left_thumb_ip_z]
+    - [left_index_mcp_x, left_index_mcp_y, left_index_mcp_z]
+    - [left_index_pip_x, left_index_pip_y, left_index_pip_z]
+    - [left_index_dip_x, left_index_dip_y, left_index_dip_z]
+    - [left_middle_mcp_x, left_middle_mcp_y, left_middle_mcp_z]
+    - [left_middle_pip_x, left_middle_pip_y, left_middle_pip_z]
+    - [left_middle_dip_x, left_middle_dip_y, left_middle_dip_z]
+    - [left_ring_mcp_x, left_ring_mcp_y, left_ring_mcp_z]
+    - [left_ring_pip_x, left_ring_pip_y, left_ring_pip_z]
+    - [left_ring_dip_x, left_ring_dip_y, left_ring_dip_z]
+    - [left_little_mcp_x, left_little_mcp_y, left_little_mcp_z]
+    - [left_little_pip_x, left_little_pip_y, left_little_pip_z]
+    - [left_little_dip_x, left_little_dip_y, left_little_dip_z]
+    - [left_palm_center_x, left_palm_center_y, left_palm_center_z]
+  observation.states.ee_pose_left:
+    dtype: float32
+    shape: [7]
+    source: left.obs_ee_pose
+    transforms:
+    - op: astype
+      dtype: float32
+    key_name: [left_x, left_y, left_z, left_rotation_0, left_rotation_1, left_rotation_2, left_rotation_3]
+  observation.states.hand_world_pose_left:
+    dtype: float32
+    shape: [21, 3]
+    source: left.obs_keypoints
+    transforms:
+    - op: astype
+      dtype: float32
+    - op: reshape
+      shape: [21, 3]
+    key_name:
+    - [left_wrist_x, left_wrist_y, left_wrist_z]
+    - [left_thumb_cmc_x, left_thumb_cmc_y, left_thumb_cmc_z]
+    - [left_thumb_mcp_x, left_thumb_mcp_y, left_thumb_mcp_z]
+    - [left_thumb_ip_x, left_thumb_ip_y, left_thumb_ip_z]
+    - [left_thumb_tip_x, left_thumb_tip_y, left_thumb_tip_z]
+    - [left_index_mcp_x, left_index_mcp_y, left_index_mcp_z]
+    - [left_index_pip_x, left_index_pip_y, left_index_pip_z]
+    - [left_index_dip_x, left_index_dip_y, left_index_dip_z]
+    - [left_index_tip_x, left_index_tip_y, left_index_tip_z]
+    - [left_middle_mcp_x, left_middle_mcp_y, left_middle_mcp_z]
+    - [left_middle_pip_x, left_middle_pip_y, left_middle_pip_z]
+    - [left_middle_dip_x, left_middle_dip_y, left_middle_dip_z]
+    - [left_middle_tip_x, left_middle_tip_y, left_middle_tip_z]
+    - [left_ring_mcp_x, left_ring_mcp_y, left_ring_mcp_z]
+    - [left_ring_pip_x, left_ring_pip_y, left_ring_pip_z]
+    - [left_ring_dip_x, left_ring_dip_y, left_ring_dip_z]
+    - [left_ring_tip_x, left_ring_tip_y, left_ring_tip_z]
+    - [left_little_mcp_x, left_little_mcp_y, left_little_mcp_z]
+    - [left_little_pip_x, left_little_pip_y, left_little_pip_z]
+    - [left_little_dip_x, left_little_dip_y, left_little_dip_z]
+    - [left_little_tip_x, left_little_tip_y, left_little_tip_z]
+  observation.states.wrist_world_pose_left:
+    dtype: float32
+    shape: [7]
+    source: left.obs_wrist_pose
+    transforms:
+    - op: astype
+      dtype: float32
+    key_name: [left_x, left_y, left_z, left_rotation_0, left_rotation_1, left_rotation_2, left_rotation_3]
+  observation.states.eye_gaze:
+    dtype: float32
+    shape: [3]
+    source: obs_eye_gaze
+    transforms:
+    - op: astype
+      dtype: float32
+  observation.states.head_world_pose:
+    dtype: float32
+    shape: [7]
+    source: obs_head_pose
+    transforms:
+    - op: astype
+      dtype: float32
+    key_name: [head_x, head_y, head_z, head_rotation_0, head_rotation_1, head_rotation_2, head_rotation_3]
+  observation.states.rgb_timestamp_ns:
+    dtype: int64
+    shape: [1]
+    source: obs_rgb_timestamps_ns
+    transforms:
+    - op: astype
+      dtype: int64
+    - op: reshape
+      shape: [1]
+  observation.states.hand_aria_keypoints_right:
+    dtype: float32
+    shape: [21, 3]
+    source: right.obs_aria_keypoints
+    transforms:
+    - op: astype
+      dtype: float32
+    - op: reshape
+      shape: [21, 3]
+    key_name:
+    - [right_thumb_tip_x, right_thumb_tip_y, right_thumb_tip_z]
+    - [right_index_tip_x, right_index_tip_y, right_index_tip_z]
+    - [right_middle_tip_x, right_middle_tip_y, right_middle_tip_z]
+    - [right_ring_tip_x, right_ring_tip_y, right_ring_tip_z]
+    - [right_little_tip_x, right_little_tip_y, right_little_tip_z]
+    - [right_wrist_x, right_wrist_y, right_wrist_z]
+    - [right_thumb_mcp_x, right_thumb_mcp_y, right_thumb_mcp_z]
+    - [right_thumb_ip_x, right_thumb_ip_y, right_thumb_ip_z]
+    - [right_index_mcp_x, right_index_mcp_y, right_index_mcp_z]
+    - [right_index_pip_x, right_index_pip_y, right_index_pip_z]
+    - [right_index_dip_x, right_index_dip_y, right_index_dip_z]
+    - [right_middle_mcp_x, right_middle_mcp_y, right_middle_mcp_z]
+    - [right_middle_pip_x, right_middle_pip_y, right_middle_pip_z]
+    - [right_middle_dip_x, right_middle_dip_y, right_middle_dip_z]
+    - [right_ring_mcp_x, right_ring_mcp_y, right_ring_mcp_z]
+    - [right_ring_pip_x, right_ring_pip_y, right_ring_pip_z]
+    - [right_ring_dip_x, right_ring_dip_y, right_ring_dip_z]
+    - [right_little_mcp_x, right_little_mcp_y, right_little_mcp_z]
+    - [right_little_pip_x, right_little_pip_y, right_little_pip_z]
+    - [right_little_dip_x, right_little_dip_y, right_little_dip_z]
+    - [right_palm_center_x, right_palm_center_y, right_palm_center_z]
+  observation.states.ee_pose_right:
+    dtype: float32
+    shape: [7]
+    source: right.obs_ee_pose
+    transforms:
+    - op: astype
+      dtype: float32
+    key_name: [right_x, right_y, right_z, right_rotation_0, right_rotation_1, right_rotation_2, right_rotation_3]
+  observation.states.hand_world_pose_right:
+    dtype: float32
+    shape: [21, 3]
+    source: right.obs_keypoints
+    transforms:
+    - op: astype
+      dtype: float32
+    - op: reshape
+      shape: [21, 3]
+    key_name:
+    - [right_wrist_x, right_wrist_y, right_wrist_z]
+    - [right_thumb_cmc_x, right_thumb_cmc_y, right_thumb_cmc_z]
+    - [right_thumb_mcp_x, right_thumb_mcp_y, right_thumb_mcp_z]
+    - [right_thumb_ip_x, right_thumb_ip_y, right_thumb_ip_z]
+    - [right_thumb_tip_x, right_thumb_tip_y, right_thumb_tip_z]
+    - [right_index_mcp_x, right_index_mcp_y, right_index_mcp_z]
+    - [right_index_pip_x, right_index_pip_y, right_index_pip_z]
+    - [right_index_dip_x, right_index_dip_y, right_index_dip_z]
+    - [right_index_tip_x, right_index_tip_y, right_index_tip_z]
+    - [right_middle_mcp_x, right_middle_mcp_y, right_middle_mcp_z]
+    - [right_middle_pip_x, right_middle_pip_y, right_middle_pip_z]
+    - [right_middle_dip_x, right_middle_dip_y, right_middle_dip_z]
+    - [right_middle_tip_x, right_middle_tip_y, right_middle_tip_z]
+    - [right_ring_mcp_x, right_ring_mcp_y, right_ring_mcp_z]
+    - [right_ring_pip_x, right_ring_pip_y, right_ring_pip_z]
+    - [right_ring_dip_x, right_ring_dip_y, right_ring_dip_z]
+    - [right_ring_tip_x, right_ring_tip_y, right_ring_tip_z]
+    - [right_little_mcp_x, right_little_mcp_y, right_little_mcp_z]
+    - [right_little_pip_x, right_little_pip_y, right_little_pip_z]
+    - [right_little_dip_x, right_little_dip_y, right_little_dip_z]
+    - [right_little_tip_x, right_little_tip_y, right_little_tip_z]
+  observation.states.wrist_world_pose_right:
+    dtype: float32
+    shape: [7]
+    source: right.obs_wrist_pose
+    transforms:
+    - op: astype
+      dtype: float32
+    key_name: [right_x, right_y, right_z, right_rotation_0, right_rotation_1, right_rotation_2, right_rotation_3]
+  action:
+    dtype: float32
+    shape: [14]
+    sources: [left.obs_ee_pose, right.obs_ee_pose]
+    combine: concat
+    key_name: [left_x, left_y, left_z, left_rotation_0, left_rotation_1, left_rotation_2, left_rotation_3, right_x, right_y, right_z,
+      right_rotation_0, right_rotation_1, right_rotation_2, right_rotation_3]
+    transforms:
+    - op: zeros_like
+      dtype: float32
+  annotations:
+    dtype: string
+    shape: [1]
+    source: attrs.annotations
+    default: []
+    transforms:
+    - op: to_json
+reader:
+  type: ego_egoverse
+  filter:
+    metadata_file: zarr.json
+    conditions:
+      attributes.embodiment: human_bimanual
+      attributes.features.left.obs_aria_keypoints:
+        exists: true
+  feature_schemas:
+  - annotations:
+      dtype: json
+      shape: [A]
+    images.front_1:
+      dtype: jpeg
+      shape: [480, 640, 3]
+    left.obs_aria_keypoints:
+      dtype: float64
+      shape: [63]
+    left.obs_ee_pose:
+      dtype: float64
+      shape: [7]
+    left.obs_keypoints:
+      dtype: float64
+      shape: [63]
+    left.obs_wrist_pose:
+      dtype: float64
+      shape: [7]
+    obs_eye_gaze:
+      dtype: float64
+      shape: [3]
+    obs_head_pose:
+      dtype: float64
+      shape: [7]
+    obs_rgb_timestamps_ns:
+      dtype: int64
+      shape: []
+    right.obs_aria_keypoints:
+      dtype: float64
+      shape: [63]
+    right.obs_ee_pose:
+      dtype: float64
+      shape: [7]
+    right.obs_keypoints:
+      dtype: float64
+      shape: [63]
+    right.obs_wrist_pose:
+      dtype: float64
+      shape: [7]
+  arrays: null
+  images:
+    images.front_1: images.front_1
+  annotations: true
+  start: 0
+  stop: null
+  stride: 1
+  decode_images: true
+  cache_rows: 256
+writer:
+  use_videos: true
+  image_writer_threads: 8
+calibration:
+  type: ego_egoverse
+  source:
+    type: reader_metadata
+  cameras:
+    observation.images.front:
+      physical_camera: images.front_1
+      intrinsics:
+      - source: intrinsics.front_1
+        representation: k34_zero_column
+      - source: camera_intrinsics
+        representation: parameters
+aggregate:
+  repo_id: ego_20261009/human_bimanual_480x640_30fps_with_rgb_timestamp_with_aria_keypoints
+  output_root: /mnt/cloudrobo/sfs_turbo_wam/f00852080/project/output/egoverse_20261009_30fps_video/human_bimanual_480x640_30fps_with_rgb_timestamp_with_aria_keypoints/aggregated

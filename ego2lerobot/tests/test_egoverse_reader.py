@@ -411,11 +411,12 @@ class EgoEgoverseReaderTest(unittest.TestCase):
                             "transforms": [{"op": "astype", "dtype": "float32"}],
                         },
                         "action": {
-                            "dtype": "float32",
-                            "shape": [7],
-                            "default": [0.0] * 7,
-                            "transforms": [{"op": "astype", "dtype": "float32"}],
+                            "dtype": "float32", "shape": [14],
+                            "sources": ["obs.state", "obs.state"], "combine": "concat",
+                            "transforms": [{"op":"state_to_action"}, {"op":"astype", "dtype":"float32"}],
                         },
+                        "constant": {"dtype":"float32", "shape":[1], "default":[0.],
+                                     "transforms":[{"op":"astype", "dtype":"float32"}]},
                         "observation.images.front_1": {
                             "dtype": "image",
                             "shape": [4, 4, 3],
@@ -450,9 +451,53 @@ class EgoEgoverseReaderTest(unittest.TestCase):
         dataset = LeRobotDataset(repo_id="ego/demo", root=Path(result.output_path))
         self.assertEqual(dataset.num_frames, 3)
         self.assertEqual(dataset.num_episodes, 1)
+        info = json.loads((Path(result.output_path) / 'meta/info.json').read_text())
+        expected_sources = {'action':['obs.state', 'obs.state'], 'observation.state':'obs.state',
+                            'observation.images.front_1':'cameras.front'}
+        self.assertEqual({name: spec['source'] for name,spec in info['features'].items()
+                          if 'source' in spec}, expected_sources)
         item = dataset[0]
         self.assertEqual(tuple(item["observation.images.front_1"].shape), (3, 4, 4))
         self.assertEqual(item["task"], "folding clothes")
+        from ego2lerobot.config import PipelineConfig
+        from ego2lerobot.demo.verify_dataset import verify_episode
+        pipeline = PipelineConfig.load(config_path)
+        report = verify_episode(Path(result.output_path), pipeline, dataset=dataset)
+        self.assertEqual(report['frames'], 3)
+        self.assertEqual(report['value_oracles']['observation.state'], 'independent_numeric')
+        # Use two selected windows to exercise aggregate boundaries and resume order.
+        from ego2lerobot.convert.run import aggregate
+        from ego2lerobot.demo.verify_dataset import verify_aggregate
+        second = convert_to_lerobot(self.episode, config=config_path,
+            output_root=self.root / 'second', max_frames=2, overwrite=True, verbose=False)
+        self.assertEqual(second.status, 'ok', second.error)
+        target = aggregate(pipeline, [result, second], output_root=self.root / 'aggregate')
+        rows = [{'task_id':str(i),'output_path':r.output_path,'frames':r.frames}
+                for i,r in enumerate((result,second))]
+        summary = self.root / 'summary.json'
+        summary.write_text(json.dumps({'summary':{'failed':0},
+            'config':{'aggregate':{'output_root':str(self.root / 'configured_but_unused'),'repo_id':pipeline.aggregate_repo_id}},
+            'episode_order':rows[:1], 'skipped':rows[1:], 'committed_order':rows}))
+        merged = verify_aggregate(summary, pipeline, aggregate_output=target)
+        self.assertEqual((merged['episodes'], merged['frames']), (2,5))
+        merged_info = json.loads((target / 'meta/info.json').read_text())
+        self.assertEqual({name: spec['source'] for name,spec in merged_info['features'].items()
+                          if 'source' in spec}, expected_sources)
+        # Changing a raw source value must be detected without mocking the oracle.
+        group = zarr.open_group(self.episode, mode='a')
+        node = group['right.obs_ee_pose']
+        original = np.asarray(node[0]).copy()
+        try:
+            node[0] = original + 1
+            with self.assertRaises(AssertionError):
+                verify_episode(Path(result.output_path), pipeline, checks={'values'}, dataset=dataset)
+        finally:
+            node[0] = original
+
+        from dataclasses import replace
+        with self.assertRaisesRegex(ValueError, 'target fps'):
+            verify_episode(Path(result.output_path), replace(pipeline, mapping=replace(pipeline.mapping, fps=20)), checks={'metadata'}, dataset=dataset)
+
 
 
 if __name__ == "__main__":

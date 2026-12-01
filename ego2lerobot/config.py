@@ -56,6 +56,7 @@ _PIPELINE_KEYS = {
     "output_root",
     "writer",
     "aggregate",
+    "calibration",
 }
 
 
@@ -80,6 +81,7 @@ class PipelineConfig:
     output_root: Path
     writer: dict[str, Any] = field(default_factory=dict)
     aggregate: dict[str, Any] = field(default_factory=dict)
+    calibration: dict[str, Any] = field(default_factory=dict)
     source_path: Path | None = None
 
     # ------------------------------------------------------------------ load
@@ -140,6 +142,16 @@ class PipelineConfig:
 
         writer = _optional_mapping(payload.get("writer"), "writer")
         aggregate = _optional_mapping(payload.get("aggregate"), "aggregate")
+        calibration = _optional_mapping(payload.get("calibration"), "calibration")
+        try:
+            from .calibration import make_calibration, camera_bindings
+            if payload.get('calibration') is not None and not isinstance(payload['calibration'], Mapping):
+                raise ValueError('calibration must be a mapping')
+            adapter = make_calibration(calibration)
+            if adapter is not None:
+                camera_bindings(mapping, reader, adapter)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise PipelineConfigError(f'invalid calibration: {exc}') from exc
         unknown_aggregate = set(aggregate) - {"repo_id", "output_root"}
         if unknown_aggregate:
             raise PipelineConfigError(f"unknown aggregate keys: {sorted(unknown_aggregate)}")
@@ -164,6 +176,7 @@ class PipelineConfig:
             output_root=Path(output_root).expanduser(),
             writer=writer,
             aggregate=aggregate,
+            calibration=calibration,
             source_path=source_path,
         )
 
@@ -215,6 +228,7 @@ class PipelineConfig:
             "features": sorted(self.mapping.features),
             "reader": self.reader.describe(),
             "writer": self.writer_kwargs(),
+            "calibration": dict(self.calibration),
             "aggregate": {
                 "repo_id": self.aggregate_repo_id,
                 "output_root": str(self.aggregate_output_root),

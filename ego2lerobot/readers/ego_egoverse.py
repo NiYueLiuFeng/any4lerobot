@@ -28,7 +28,13 @@ Config::
       start: 0
       stop: null
       stride: 1
+      cache_rows: 0              # optional bounded read-ahead for large Zarr chunks
+      feature_schemas: null      # optional exact declared feature schemas (generated release configs)
       decode_images: true        # false hands back raw encoded bytes
+      filter:                    # optional JSON metadata predicate
+        metadata_file: zarr.json  # relative to the episode directory
+        conditions:              # AND; lists mean any of the listed values
+          attributes.embodiment: aria_bimanual
 
 Both mappings are ``source -> zarr member name``.  A source is the key used by
 the YAML mapping (``features.*.source``), so renaming a source here never
@@ -58,6 +64,8 @@ from typing import Any, Iterator, Mapping
 import numpy as np
 
 from .base import EpisodeReader
+from .metadata_filter import MetadataFilter
+from .feature_schema import FeatureSchemas
 
 # Feature dtypes declared in the group's ``features`` attribute.
 _IMAGE_DTYPES = {"jpeg", "jpg", "png", "image", "video", "webp"}
@@ -88,6 +96,9 @@ class EgoEgoverseReader(EpisodeReader):
         stop: int | None = None,
         stride: int = 1,
         decode_images: bool = True,
+        filter: Mapping[str, Any] | None = None,
+        cache_rows: int = 0,
+        feature_schemas: list[dict[str, Any]] | None = None,
     ):
         """Validate and store the reader settings.
 
@@ -101,6 +112,8 @@ class EgoEgoverseReader(EpisodeReader):
             raise ValueError("reader.stop must be greater than reader.start")
         if stride < 1:
             raise ValueError("reader.stride must be >= 1")
+        if cache_rows < 0:
+            raise ValueError("reader.cache_rows must be >= 0")
 
         self.arrays = _parse_mapping("arrays", arrays)
         self.images = _parse_mapping("images", images)
@@ -109,6 +122,9 @@ class EgoEgoverseReader(EpisodeReader):
         self.stop = stop if stop is None else int(stop)
         self.stride = int(stride)
         self.decode_images = bool(decode_images)
+        self.metadata_filter = None if filter is None else MetadataFilter(filter)
+        self.cache_rows = int(cache_rows)
+        self.feature_schemas = None if feature_schemas is None else FeatureSchemas(feature_schemas)
 
         if self.arrays is not None and self.images is not None:
             overlap = set(self.arrays) & set(self.images)
@@ -129,6 +145,9 @@ class EgoEgoverseReader(EpisodeReader):
             "stop",
             "stride",
             "decode_images",
+            "filter",
+            "cache_rows",
+            "feature_schemas",
         }
         unknown = set(config) - allowed
         if unknown:
@@ -141,6 +160,9 @@ class EgoEgoverseReader(EpisodeReader):
             stop=None if config.get("stop") is None else int(config["stop"]),
             stride=int(config.get("stride", 1)),
             decode_images=bool(config.get("decode_images", True)),
+            filter=config.get("filter"),
+            cache_rows=int(config.get("cache_rows", 0)),
+            feature_schemas=config.get("feature_schemas"),
         )
 
     def describe(self) -> dict[str, Any]:
@@ -155,7 +177,17 @@ class EgoEgoverseReader(EpisodeReader):
             "stop": self.stop,
             "stride": self.stride,
             "decode_images": self.decode_images,
+            **({"filter": self.metadata_filter.describe()} if self.metadata_filter else {}),
+            **({"cache_rows": self.cache_rows} if self.cache_rows else {}),
+            **({"feature_schemas": self.feature_schemas.describe()} if self.feature_schemas else {}),
         }
+
+    def reset_discovery_stats(self) -> None:
+        if self.metadata_filter:
+            self.metadata_filter.reset_stats()
+
+    def discovery_stats(self) -> dict[str, Any]:
+        return self.metadata_filter.stats() if self.metadata_filter else {}
 
     def accepts_input(self, path: str | Path) -> bool:
         """Only accept group roots, not Zarr array nodes.
@@ -169,13 +201,30 @@ class EgoEgoverseReader(EpisodeReader):
             return False
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError) as exc:
+            if self.metadata_filter:
+                self.metadata_filter.record_error(path, exc)
             return False
-        return payload.get("node_type") == "group"
+        if not isinstance(payload, Mapping):
+            if self.metadata_filter:
+                self.metadata_filter.record_error(path, ValueError("metadata JSON must be an object"))
+            return False
+        if payload.get("node_type") != "group":
+            return False
+        if not self.metadata_filter:
+            return True
+        cached = payload if self.metadata_filter.metadata_file == Path("zarr.json") else None
+        return self.metadata_filter.matches(path.parent, payload=cached)
 
     def validate(self, path: str | Path) -> None:
         """Raise if the episode cannot be read with these settings."""
         self._prepare(path)
+
+    def read_episode_metadata(self, path: str | Path) -> dict[str, Any]:
+        return _to_jsonable(_open_group(_episode_dir(path)).attrs)
+
+    def physical_camera(self, source: str) -> str:
+        return (self.images or {}).get(source, source)
 
     def iter_frames(self, path: str | Path) -> Iterator[dict[str, Any]]:
         """Yield ``{"frame_index", "attrs", <source>: value}`` once per frame."""
@@ -193,18 +242,28 @@ class EgoEgoverseReader(EpisodeReader):
                 f"empty frame range: start={self.start} stop={stop} total={total}"
             )
 
+        cache: dict[str, tuple[int, int, Any]] = {}
         for index in range(self.start, stop, self.stride):
             record: dict[str, Any] = {"frame_index": index, "attrs": attrs}
             for source, (node, kind) in streams.items():
+                if self.cache_rows and getattr(node, "ndim", 0) > 0:
+                    cached = cache.get(source)
+                    if cached is None or not cached[0] <= index < cached[1]:
+                        # Never read beyond the selected valid frame window.
+                        end = min(index + self.cache_rows, stop)
+                        cached = (index, end, node[index:end])
+                        cache[source] = cached
+                    value = cached[2][index - cached[0]]
+                else:
+                    value = node[()] if getattr(node, "ndim", None) == 0 else node[index]
                 if kind == _IMAGE:
-                    value = node[index]
                     record[source] = (
                         _decode_image(value, source)
                         if self.decode_images
                         else _unwrap(value)
                     )
                 else:
-                    record[source] = _read_numeric_row(node, index)
+                    record[source] = np.array(value, copy=True)
             yield record
 
     # ---------------------------------------------------------------- helpers
@@ -216,7 +275,11 @@ class EgoEgoverseReader(EpisodeReader):
         always apply exactly the same checks.
         """
         base = _episode_dir(path)
+        if self.metadata_filter and not self.metadata_filter.matches(base, track=False):
+            raise ValueError(f"episode does not match reader.filter: {base}")
         group = _open_group(base)
+        if self.feature_schemas:
+            self.feature_schemas.validate(group.attrs.get("features"))
         streams = self._resolve(group)
         total = _frame_count(streams, base, group.attrs.get("total_frames"))
         return group, streams, total
@@ -490,12 +553,6 @@ def _is_empty_value(value: Any) -> bool:
     return bool(np.all(array == 0))
 
 
-def _read_numeric_row(node: Any, index: int) -> np.ndarray:
-    """Return one numeric row as a copy; a 0-d member is constant per frame."""
-    value = node[()] if getattr(node, "ndim", None) == 0 else node[index]
-    return np.array(value, copy=True)
-
-
 def _unwrap(value: Any) -> Any:
     """Unwrap zarr 3's 0-d object array around variable-length bytes."""
     while isinstance(value, np.ndarray) and value.ndim == 0:
@@ -540,6 +597,8 @@ def _load_annotations(group: Any) -> list[Any] | None:
     values: list[Any] = []
     for item in node[:]:
         item = _unwrap(item)
+        if isinstance(item, (bytes, bytearray)):
+            item = item.decode("utf-8")
         if isinstance(item, str):
             try:
                 item = json.loads(item)

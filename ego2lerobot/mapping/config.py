@@ -75,6 +75,11 @@ config::
 
 ``state_to_action`` is a temporal directive: the mapping layer applies it when
 picking the source frame, so it cannot be called on a single value.
+
+``zeros_like`` instead produces an explicit all-zero placeholder with the
+resolved source shape (float32 by default), even when source values are NaN.
+Use this for data without control labels; it does not create valid actions.
+``to_json`` serialises structured episode annotations into a string feature.
 """
 
 from __future__ import annotations
@@ -84,7 +89,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-_MISSING = object()
+from ego2lerobot.common.lookup import MISSING as _MISSING, lookup as _path_lookup
 
 # LeRobot's feature dtypes.  numpy spellings are accepted and normalised.
 _NUMPY_DTYPES = {
@@ -249,6 +254,9 @@ class FeatureSpec:
             "dtype": self.dtype,
             "shape": tuple(self.shape or (1,)),
         }
+        if self.sources:
+            sources = [source.name for source in self.sources]
+            feature["source"] = sources[0] if len(sources) == 1 else sources
         if self.key_name is not None:
             feature["names"] = list(self.key_name)
         elif self.names is not None:
@@ -604,36 +612,7 @@ def _parse_transform(feature: str, raw: Any) -> TransformSpec:
 
 
 def _lookup(record: Any, path: str) -> Any:
-    """Resolve a source path against nested dicts/lists.
-
-    A literal key wins over dotted traversal, so a reader that emits flat keys
-    such as ``{"proprio.qpos": ...}`` works without nesting its records.
-    Returns a private sentinel on any missing segment; ``None`` is a real value.
-    """
-
-    if isinstance(record, Mapping) and path in record:
-        return record[path]
-
-    current = record
-    for part in path.split("."):
-        if isinstance(current, Mapping):
-            if part not in current:
-                return _MISSING
-            current = current[part]
-        elif isinstance(current, (list, tuple)):
-            try:
-                index = int(part)
-            except ValueError:
-                return _MISSING
-            if index < 0 or index >= len(current):
-                return _MISSING
-            current = current[index]
-        else:
-            # Support light objects (e.g. h5 attrs namespaces wrapped as objects).
-            if not hasattr(current, part):
-                return _MISSING
-            current = getattr(current, part)
-    return current
+    return _path_lookup(record, path, attributes=True, integer_indices=True)
 
 
 # --------------------------------------------------------------- transforms
@@ -649,6 +628,12 @@ def _np():
 
 def _identity(value: Any, **_: Any) -> Any:
     return value
+
+
+def _zeros_like(value: Any, dtype: str = "float32", **_: Any) -> Any:
+    """Create an explicit placeholder with the source shape, including for NaNs."""
+    np = _np()
+    return np.zeros_like(np.asarray(value), dtype=dtype)
 
 
 def _astype(value: Any, dtype: str, **_: Any) -> Any:
@@ -708,8 +693,15 @@ def _to_bool(value: Any, **_: Any) -> bool:
     return bool(value)
 
 
-def _to_string(value: Any, **_: Any) -> str:
+def _to_string(value: Any, default: str | None = None, **_: Any) -> str:
+    if default is not None and (value is None or (isinstance(value, str) and not value.strip())):
+        return default
     return value if isinstance(value, str) else str(value)
+
+
+def _to_json(value: Any, **_: Any) -> str:
+    """Preserve structured annotations as a JSON string feature."""
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
 def _as_image(value: Any, dtype: str = "uint8", channel_order: str = "HWC", **_: Any) -> Any:
@@ -746,6 +738,7 @@ def apply_transform(op: str, value: Any, params: Mapping[str, Any] | None = None
 
 _TRANSFORMS: dict[str, Callable[..., Any]] = {
     "identity": _identity,
+    "zeros_like": _zeros_like,
     "astype": _astype,
     "reshape": _reshape,
     "scale": _scale,
@@ -757,6 +750,7 @@ _TRANSFORMS: dict[str, Callable[..., Any]] = {
     "expand_dims": _expand_dims,
     "to_bool": _to_bool,
     "to_string": _to_string,
+    "to_json": _to_json,
     "as_image": _as_image,
 }
 

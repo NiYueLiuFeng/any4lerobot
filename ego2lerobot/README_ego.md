@@ -3,7 +3,7 @@
 本文说明在 `ego2lerobot` 中接入一种**新的 ego 数据格式**需要做什么，重点回答两个问题：
 
 1. 数据字段映射（`features` / `source` / `transforms`）怎么配置；
-2. 非 mcap、非 h5 的格式（尤其是**一个 episode 由多个零散文件组成**）是否要重写 reader，以及怎么实现。
+2. 现有 reader 无法覆盖的数据格式（尤其是**一个 episode 由多个零散文件组成**）如何接入。
 
 先给结论：
 
@@ -11,7 +11,7 @@
 |---|---|---|---|
 | 容器还是 h5，只是 dataset 路径不同 | ✅ | ❌ | ❌ |
 | 容器还是 mcap，只是 topic / field 不同 | ✅ | ❌ | ❌ |
-| 新容器：csv、parquet、zarr、目录散文件、私有二进制等 | 部分 | ✅ 必须 | 通常要改文件发现粒度 |
+| 尚无 reader 的格式或布局：csv、parquet、目录散文件、私有二进制等 | 部分 | ✅ 必须 | 通常要改文件发现粒度 |
 | 一个文件里含多个 episode | 部分 | ✅ | ✅ 需要自定义 worker（当前 worker 每题只 `save_episode()` 一次） |
 
 核心分工是固定的：
@@ -32,7 +32,20 @@ LeRobotDataset.add_frame()       convert/worker.py
 每个 task 一个 LeRobot 数据集 + _SUCCESS
 ```
 
-**Mapping 层完全不知道文件格式**，所以“怎么把 csv 某一列读成向量”无法只靠 YAML 表达；只要不是 h5/mcap 这类已经实现的后端，就必须新增一个 `EpisodeReader` 子类。
+**Mapping 层完全不知道文件格式**，所以“怎么把 csv 某一列读成向量”无法只靠 YAML 表达；现有后端无法覆盖时，需要新增 `EpisodeReader` 子类。
+
+## 安装依赖
+
+建议使用独立 Python 3.12 环境，在仓库根目录执行：
+
+```bash
+python -m pip install -r ego2lerobot/requirements.txt
+# 按输入格式选装：
+python -m pip install h5py==3.16.0                  # HDF5
+python -m pip install mcap-ros2-support==0.6.0      # MCAP ROS 2
+```
+
+核心清单包含 LeRobot 0.6.0 的 dataset 扩展、Ray 和 Zarr；间接依赖由 pip 安装。MCAP 使用替代解码器时可选装 `rosbags`。视频拼接需系统提供 `ffmpeg` / `ffprobe`；CPU 环境可在安装命令后加 `--extra-index-url https://download.pytorch.org/whl/cpu`。
 
 ---
 
@@ -100,7 +113,7 @@ writer:
 ```
 
 `PipelineConfig` 允许的顶层键是固定的（`config.py:48`）：
-`version`、`fps`、`robot_type`、`task`、`features`、`reader`、`repo_id`、`output_root`、`writer`、`aggregate`。
+`version`、`fps`、`robot_type`、`task`、`features`、`reader`、`repo_id`、`output_root`、`writer`、`aggregate`、`calibration`。
 多写一个未知键会直接报错，这是有意的严格校验。
 
 ### 1.2 `features` 的每个字段
@@ -129,6 +142,8 @@ writer:
 | `key_name` | 可选 | 每个维度的含义，如 `[left_x, left_y, left_z]`；按 `shape` 校验并展开后写入 LeRobot 的 `names` |
 | `combine` | 可选 | `first`（默认，候选里第一个存在的胜出）或 `concat`（按声明顺序拼接所有 `sources`） |
 | `lookahead` | 可选 | 非负整数，默认 `0`；`1` 表示源值取自下一帧（`action[t] = state[t+1]`），到结尾钳制到最后一帧 |
+
+转换会在 `meta/info.json` 的对应 feature 中保留 `source` / `sources` 声明的字段名：单来源写字符串，多来源写列表，保留顺序和重复项；聚合沿用输入的来源定义。这里记录 reader 输出字段的声明来源，不包含变换或逐帧命中结果；无来源的常量及自动生成字段不补造 `source`。仅对新产物生效，已有完成输出不会自动回填。
 
 约束（加载期就会校验）：
 
@@ -218,7 +233,9 @@ source: [proprio.cmd, action]    # 候选：先试 proprio.cmd，再试 action
 | `squeeze` | `axis` | 去长度为 1 的维 |
 | `expand_dims` | `axis` | 加长度为 1 的维 |
 | `to_bool` | — | 字符串/数值转 bool |
-| `to_string` | — | 转字符串 |
+| `zeros_like` | `dtype`（默认 float32） | 生成与源值同形状的全零占位，如无真实动作时的 action |
+| `to_string` | `default`（可选） | 转字符串；配置 default 时替换 None 或空白字符串 |
+| `to_json` | — | 将结构化标注序列化为 JSON 字符串 |
 | `as_image` | `dtype`, `channel_order` | 图像规范化：float 0~1 自动乘 255、裁剪、CHW→HWC、转 uint8 |
 | `state_to_action` | `lookahead`（默认 1） | 时间型指令：源值取自下一帧（`action[t] = state[t+1]`），结尾钳制到最后一帧；由映射层解析，不能单独作用于单个值 |
 
@@ -270,7 +287,7 @@ LeRobot 数据集要求有 `action`。ego 数据如果本身没有动作，需�
 - 相邻状态差分；
 - 显式空 action（固定维度全零），并在数据卡里说明。
 
-跨帧构造由 `state_to_action` 完成，不需要改 reader：
+全零占位可对同形状的状态使用 `transforms: [{op: zeros_like}]`，它不代表真实动作。跨帧构造由 `state_to_action` 完成，不需要改 reader：
 
 ```yaml
 action:
@@ -313,13 +330,45 @@ observation.state.hand_world:
     - {op: astype, dtype: float32}
 ```
 
+<a id="episode-相机标定"></a>
+
+### 1.7 Episode 相机标定
+
+标定独立于逐帧映射，按 episode 解析一次。通用 `mapped` 适配器从 `reader.read_episode_metadata(path)` 或独立 JSON/YAML 文件取值，将不同来源统一为标准内外参。例如，HDF5 根属性包含 `K` 和 `base_T_camera`，可为 1.1 中的图像字段配置：
+
+```yaml
+calibration:
+  type: mapped
+  source: {type: reader_metadata}
+  cameras:
+    observation.images.head:
+      intrinsics:
+        source: K
+        representation: k33
+        required: true
+      extrinsics:
+        - source: base_T_camera
+          representation: matrix44
+          reference_frame: robot_base
+          direction: camera_to_reference
+          translation_unit: m
+```
+
+`cameras` 的键必须对应 `features` 中的图像/视频字段。独立文件将 source 改为 `{type: json, path: calibration.json}` 或 `{type: yaml, path: calibration.yaml}`；相对路径以 episode 目录为基准，输入为文件时以其父目录为基准。文件默认必需，参数规则默认允许缺失/null；各自可用 `required` 调整。
+
+内参支持 `k33`、`k34_zero_column`、`parameters`；外参支持 `matrix44`、`rotation_translation`、`quaternion_translation`（须声明 `quaternion_order: xyzw/wxyz`）。外参必须声明参考系、方向和单位（m/cm/mm），统一输出为 `camera_to_reference` 和米。可选畸变 `distortion: {source: D, model: fisheye_equidistant}`，也支持 `opencv_brown_conrady`、`opencv_rational`；缺失参数不补默认值。
+
+标准结果按 episode 写入 `meta/episodes/chunk-*/file-*.parquet` 的 `calibration`（JSON 字符串）和 `calibration_version`（int32，当前为 1）列，与同一行的 `episode_index` 关联；无参数时为 `"{}"`。转换、恢复和聚合均校验标定。当前仅支持集内固定标定；不支持改变图像几何的变换或时间偏移。
+
+复杂来源可实现 `CalibrationAdapter.from_config()` 和 `resolve(EpisodeContext) -> EpisodeCalibration`，通过 `register_calibration()` 注册；Ray worker 推荐使用 `type: my_package.calibration:MyAdapter`，确保各节点可导入。内置 `ego_egoverse` 是带源字段检查的适配器，同样需要显式配置相机字段和坐标约定。
+
 ---
 
 ## 2. 是否需要重写 Reader
 
 ### 2.1 结论
 
-**只要容器格式不是 h5/mcap，就必须新增一个 `EpisodeReader` 子类。** 字段映射只描述“从 record 的哪个 key 取值”，无法描述“如何打开 parquet / 如何拼接散文件 / 如何解码私有二进制”。
+**先检查现有 reader 能否覆盖容器和数据布局；无法覆盖时再新增 `EpisodeReader` 子类。** 字段映射只描述“从 record 的哪个 key 取值”，无法描述“如何打开 parquet / 如何拼接散文件 / 如何解码私有二进制”。
 
 以下情况**不需要**新 reader，只改 YAML：
 
@@ -329,9 +378,11 @@ observation.state.hand_world:
 
 以下情况**需要**新 reader：
 
-- csv / parquet / jsonl / npy / zarr / rosbag / 私有二进制；
-- 一个 episode 是**目录**，由图像、状态、元数据等零散文件组成；
-- 需要自定义时间对齐、跨帧动作构造、图像解码逻辑。
+- 尚无后端支持的 csv / parquet / jsonl / 私有二进制等；
+- 一个 episode 是**目录**，由现有 reader 无法组合的图像、状态、元数据等零散文件组成；
+- 需要现有配置无法表达的时间对齐、跨帧处理或图像解码逻辑。
+
+已有 `ego_egoverse` reader 支持其约定的 Zarr 布局；其它 Zarr 数据是否可复用，仍取决于成员结构和编码方式。
 
 ### 2.2 Reader 契约
 
@@ -359,6 +410,7 @@ class EpisodeReader(ABC):
 - 需要每帧携带元数据时，放一个 `record["attrs"] = {...}`，YAML 里用 `source: attrs.instruction` 取。
 - 图像直接返回 `(H, W, 3)` 的 `uint8` NumPy 数组即可；源数据是 CHW 或浮点时交给 `as_image` 转换。
 - `describe()` 的返回值会写进 `_conversion.json` 和 `_run_summary.json`，**必须可 JSON 序列化**（Path 要转 `str`）。
+- 需要标定时，实现 `read_episode_metadata(path)` 返回集级元数据（默认 `{}`）；可重写 `physical_camera(source)` 返回物理相机标识（默认 source），或在标定配置中指定 `physical_camera`。逐帧 `attrs` 不会自动成为标定输入。
 - `validate()` 做便宜的预检即可：后缀/目录存在、关键文件存在、各流帧数一致。真正解码放在 `iter_frames()`。
 - `accepts_input()`（`readers/base.py`）默认接受所有候选文件。若容器内部也有同名元数据文件（Zarr v3 的每个 array 目录都含 `zarr.json`），重写它只接受真正的 episode 根，否则 discovery 会把数组节点也当成 episode。
 - 失败时抛带路径的异常；`convert/worker.py` 会写 `<output>.failed.json` 并继续其它任务。
@@ -387,7 +439,7 @@ _READERS = {
 |---|---|
 | `convert/run.py:32` `reader_includes()` | 未知 `kind` 会退化成 `("**/*",)`，把目录里**每个文件**都变成一个 task。必须为新 kind 返回每 episode 唯一的锚点 glob，或运行时显式传 `--include`。 |
 | `readers/base.py` `accepts_input()` | 锚点文件名可能在容器内部重复出现（Zarr v3 的 array 目录也有 `zarr.json`）。重写它过滤掉非 episode 根；`plan_conversion()` 会把它作为 `DiscoveryConfig.file_filter`。 |
-| `convert/run.py:176-178` `make_executor_config()` | 默认只给 h5 加 `h5py` 预检。新 reader 依赖 PIL/pandas/pyarrow 等时，把模块名加进 `preflight_imports`，包名加进 `preflight_distributions`。 |
+| `convert/run.py:176-178` `make_executor_config()` | 按 reader 声明运行依赖。新增后端时同步补充 `preflight_imports`，需要版本检查的包加入 `preflight_distributions`。 |
 | 新 YAML | 见第 4 节。 |
 | `tests/test_core.py` | 至少覆盖 `validate`、帧数、`start/stop/stride`、映射一次。 |
 
@@ -403,6 +455,24 @@ def reader_includes(pipeline: PipelineConfig) -> tuple[str, ...]:
         return ("**/episode.json",)      # 每个 episode 唯一的锚点文件
     return ("**/*",)
 ```
+
+### 2.5 Episode 筛选与结构校验
+
+`reader.filter` 用 JSON 元数据在发现阶段筛选 episode，转换前会再次核对。当前 `ego_egoverse` 已接入；其它 reader 可复用 `readers/metadata_filter.py` 的 `MetadataFilter`，在 `accepts_input()` 和转换预检中调用，并通过 `discovery_stats()` 返回统计。例如：
+
+```yaml
+reader:
+  type: ego_egoverse
+  filter:
+    metadata_file: zarr.json
+    conditions:
+      attributes.embodiment: aria_bimanual
+      attributes.fps: [20, 30]
+```
+
+`metadata_file` 是 episode 内的相对路径；字段支持点号路径和带点字面键。`conditions` 中各项取 AND，列表值取 OR；可用 `any_of` 表达多组条件择一匹配，用 `{exists: true/false}` 检查字段存在性。普通条件缺字段不匹配，显式 null 与缺失不同；发现阶段的元数据读取错误会跳过并计入统计。
+
+筛选源 fps 只选择 episode，顶层 `fps` 定义输出时间轴，二者均不会自动重采样。`ego_egoverse` 还可通过 `feature_schemas` 严格核对声明字段、dtype 和 shape，通过 `cache_rows` 设置有界读取缓存；这些选项由具体 reader 提供，并非所有后端通用配置。
 
 ---
 
@@ -706,12 +776,14 @@ class EgoDirReader(EpisodeReader):
         if not lengths or lengths[0] == 0:
             raise ValueError(f"empty episode: {base}")
 
+    def read_episode_metadata(self, path: str | Path) -> dict[str, Any]:
+        if not self.meta:
+            return {}
+        return json.loads((self._base(path) / self.meta).read_text(encoding="utf-8"))
+
     def iter_frames(self, path: str | Path) -> Iterator[dict[str, Any]]:
         base = self._base(path)
-
-        meta: dict[str, Any] = {}
-        if self.meta:
-            meta = json.loads((base / self.meta).read_text(encoding="utf-8"))
+        meta = self.read_episode_metadata(path)
 
         handles = [(item, self._open(item, base)) for item in self.streams]
         lengths = [self._length(item, base) for item in self.streams]
@@ -945,17 +1017,29 @@ python -m ego2lerobot convert \
 - 示例配置：`configs/ego_h5.yaml`、`configs/ego_mcap.yaml`、`configs/ego_egoverse.yaml`
 
 
-## demo代码测试
+## 转换结果验证
 
+按实际转换配置验证单集或聚合结果：
+
+```bash
+python -m ego2lerobot.demo.verify_dataset --config <pipeline.yaml> --dataset-root <单集输出>
+python -m ego2lerobot.demo.verify_dataset --config <pipeline.yaml> --summary <_run_summary.json>
 ```
-DEFAULT_EGOVERSE_ROOT = Path("/mnt/cloudrobo/sfs_turbo_wam/cloudrobo-wam/tmp")
-DEFAULT_SUB_DATASET = "2025-09-20-17-42-51-000000"
 
+默认检查元数据、数值、图像/视频和已配置的标定；可用 `--checks metadata,values` 选择检查项，`--report <结果.json>` 保存报告。验证使用产物记录的 reader 窗口；数值报告区分独立源值检查与复杂变换的 `mapping_replay`，后者不独立证明变换语义。图像抽查首/中/尾，视频另检查全部帧的数量和时间，有损阈值由 `--max-image-mae` / `--min-image-psnr` 调整。聚合验证复用单集检查并核对集边界和重编号；混合恢复任务需使用含 `committed_order` 的新运行摘要，旧摘要不会猜测顺序。
+
+## demo 代码测试
+
+使用本地混合样本验证正式 CLI 的单集、批量、限量转换及 Ray/聚合流程，见 [EgoVerse 验证指南](EGOVERSE_TEST_GUIDE.md)。
+
+以 EgoVerse 为例，按实际路径和 episode 名替换参数：
+
+```bash
 # 只读取检查：打印统计信息 + 解码第 0 帧
-python -m ego2lerobot.demo.egoverse_demo --max-frames 5 --show-frame 0
+python -m ego2lerobot.demo.egoverse_demo --root /data/egoverse --sub-dataset episode_001 --max-frames 5 --show-frame 0
 
 # 真正转换成 LeRobot 数据集（产物可直接用 LeRobotDataset 加载）
-python -m ego2lerobot.demo.egoverse_demo --to-lerobot --max-frames 5 --overwrite
+python -m ego2lerobot.demo.egoverse_demo --root /data/egoverse --sub-dataset episode_001 --to-lerobot --max-frames 5 --overwrite
 ```
 
 转换模式复用生产链路：`PipelineConfig` + `convert/worker.py` 的

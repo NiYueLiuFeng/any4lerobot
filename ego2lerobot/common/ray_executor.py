@@ -457,13 +457,11 @@ def _failed_result(task: ConversionTask, error: str) -> TaskResult:
     )
 
 
-def resolve_address(address: str | None) -> str | None:
-    """Normalise a configured Ray address; ``None`` means a local instance."""
+def resolve_address(address: str | None) -> str:
+    """Force a new local instance for local aliases; preserve cluster addresses."""
 
-    if address is None:
-        return None
-    if address.strip().lower() in {"", "local", "none"}:
-        return None
+    if address is None or address.strip().lower() in {"", "local", "none"}:
+        return "local"
     return address
 
 

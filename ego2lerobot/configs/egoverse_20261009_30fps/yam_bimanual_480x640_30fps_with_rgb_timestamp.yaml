@@ -1,0 +1,265 @@
+# EgoVerse 20261009：顶层 fps 为目标帧率；reader.filter 中的 fps 仅筛选源数据，可选。
+# 保留全部源 feature、选中帧及顺序，不抽帧、不插值；不同字段集合/维度分别配置。
+# 人体 action 全零；机器人 action=每臂 cmd_joints[6]+cmd_gripper[1]。
+# 不生成存在标签，不为缺失观测补零；浮点转 float32，纳秒时间戳保留 int64。
+# 源 fps 和目标 fps 记入 _conversion.json；标准标定按 episode 写入 meta/episodes/chunk-*/file-*.parquet 的 calibration JSON 字符串列。
+
+version: 1
+repo_id: ego_20261009/yam_bimanual_480x640_30fps_with_rgb_timestamp
+output_root: /mnt/cloudrobo/sfs_turbo_wam/f00852080/project/output/egoverse_20261009_30fps_video/yam_bimanual_480x640_30fps_with_rgb_timestamp/episodes
+fps: 30
+robot_type: yam_bimanual
+task:
+  source: [attrs.task_description, attrs.task_name]
+  default: yam_bimanual manipulation
+  transforms:
+  - op: to_string
+    default: yam_bimanual manipulation
+features:
+  observation.images.front:
+    dtype: video
+    shape: [480, 640, 3]
+    source: images.front_1
+    key_name: [height, width, channels]
+    transforms:
+    - op: as_image
+      dtype: uint8
+      channel_order: HWC
+  observation.images.wrist_left:
+    dtype: video
+    shape: [480, 640, 3]
+    source: images.left_wrist
+    key_name: [height, width, channels]
+    transforms:
+    - op: as_image
+      dtype: uint8
+      channel_order: HWC
+  observation.images.wrist_right:
+    dtype: video
+    shape: [480, 640, 3]
+    source: images.right_wrist
+    key_name: [height, width, channels]
+    transforms:
+    - op: as_image
+      dtype: uint8
+      channel_order: HWC
+  actions.position_orientation_left:
+    dtype: float32
+    shape: [7]
+    source: left.cmd_ee_pose
+    transforms:
+    - op: astype
+      dtype: float32
+    key_name: [left_x, left_y, left_z, left_rotation_0, left_rotation_1, left_rotation_2, left_rotation_3]
+  actions.gripper_left:
+    dtype: float32
+    shape: [1]
+    source: left.cmd_gripper
+    transforms:
+    - op: astype
+      dtype: float32
+  actions.joint_left:
+    dtype: float32
+    shape: [6]
+    source: left.cmd_joints
+    transforms:
+    - op: astype
+      dtype: float32
+  observation.states.ee_pose_left:
+    dtype: float32
+    shape: [7]
+    source: left.obs_ee_pose
+    transforms:
+    - op: astype
+      dtype: float32
+    key_name: [left_x, left_y, left_z, left_rotation_0, left_rotation_1, left_rotation_2, left_rotation_3]
+  observation.states.gripper_left:
+    dtype: float32
+    shape: [1]
+    source: left.obs_gripper
+    transforms:
+    - op: astype
+      dtype: float32
+  observation.states.joint_left:
+    dtype: float32
+    shape: [6]
+    source: left.obs_joints
+    transforms:
+    - op: astype
+      dtype: float32
+  observation.states.rgb_timestamp_ns:
+    dtype: int64
+    shape: [1]
+    source: obs_rgb_timestamps_ns
+    transforms:
+    - op: astype
+      dtype: int64
+    - op: reshape
+      shape: [1]
+  actions.position_orientation_right:
+    dtype: float32
+    shape: [7]
+    source: right.cmd_ee_pose
+    transforms:
+    - op: astype
+      dtype: float32
+    key_name: [right_x, right_y, right_z, right_rotation_0, right_rotation_1, right_rotation_2, right_rotation_3]
+  actions.gripper_right:
+    dtype: float32
+    shape: [1]
+    source: right.cmd_gripper
+    transforms:
+    - op: astype
+      dtype: float32
+  actions.joint_right:
+    dtype: float32
+    shape: [6]
+    source: right.cmd_joints
+    transforms:
+    - op: astype
+      dtype: float32
+  observation.states.ee_pose_right:
+    dtype: float32
+    shape: [7]
+    source: right.obs_ee_pose
+    transforms:
+    - op: astype
+      dtype: float32
+    key_name: [right_x, right_y, right_z, right_rotation_0, right_rotation_1, right_rotation_2, right_rotation_3]
+  observation.states.gripper_right:
+    dtype: float32
+    shape: [1]
+    source: right.obs_gripper
+    transforms:
+    - op: astype
+      dtype: float32
+  observation.states.joint_right:
+    dtype: float32
+    shape: [6]
+    source: right.obs_joints
+    transforms:
+    - op: astype
+      dtype: float32
+  action:
+    dtype: float32
+    shape: [14]
+    sources: [left.cmd_joints, left.cmd_gripper, right.cmd_joints, right.cmd_gripper]
+    combine: concat
+    key_name: [left_joint_0, left_joint_1, left_joint_2, left_joint_3, left_joint_4, left_joint_5, left_gripper, right_joint_0,
+      right_joint_1, right_joint_2, right_joint_3, right_joint_4, right_joint_5, right_gripper]
+    transforms:
+    - op: astype
+      dtype: float32
+  annotations:
+    dtype: string
+    shape: [1]
+    source: attrs.annotations
+    default: []
+    transforms:
+    - op: to_json
+reader:
+  type: ego_egoverse
+  filter:
+    metadata_file: zarr.json
+    conditions:
+      attributes.embodiment: yam_bimanual
+      attributes.features.obs_rgb_timestamps_ns:
+        exists: true
+  feature_schemas:
+  - annotations:
+      dtype: json
+      shape: [A]
+    images.front_1:
+      dtype: jpeg
+      shape: [480, 640, 3]
+    images.left_wrist:
+      dtype: jpeg
+      shape: [480, 640, 3]
+    images.right_wrist:
+      dtype: jpeg
+      shape: [480, 640, 3]
+    left.cmd_ee_pose:
+      dtype: float64
+      shape: [7]
+    left.cmd_gripper:
+      dtype: float64
+      shape: [1]
+    left.cmd_joints:
+      dtype: float64
+      shape: [6]
+    left.obs_ee_pose:
+      dtype: float64
+      shape: [7]
+    left.obs_gripper:
+      dtype: float64
+      shape: [1]
+    left.obs_joints:
+      dtype: float64
+      shape: [6]
+    obs_rgb_timestamps_ns:
+      dtype: int64
+      shape: []
+    right.cmd_ee_pose:
+      dtype: float64
+      shape: [7]
+    right.cmd_gripper:
+      dtype: float64
+      shape: [1]
+    right.cmd_joints:
+      dtype: float64
+      shape: [6]
+    right.obs_ee_pose:
+      dtype: float64
+      shape: [7]
+    right.obs_gripper:
+      dtype: float64
+      shape: [1]
+    right.obs_joints:
+      dtype: float64
+      shape: [6]
+  arrays: null
+  images:
+    images.front_1: images.front_1
+    images.left_wrist: images.left_wrist
+    images.right_wrist: images.right_wrist
+  annotations: true
+  start: 0
+  stop: null
+  stride: 1
+  decode_images: true
+  cache_rows: 256
+writer:
+  use_videos: true
+  image_writer_threads: 8
+calibration:
+  type: ego_egoverse
+  source:
+    type: reader_metadata
+  cameras:
+    observation.images.front:
+      physical_camera: images.front_1
+      intrinsics:
+      - source: intrinsics.front_1
+        representation: k34_zero_column
+      - source: camera_intrinsics
+        representation: parameters
+      extrinsics:
+      - source: extrinsics.front_1
+        representation: matrix44
+        reference_frame: left_base
+        direction: camera_to_reference
+        translation_unit: m
+        reference_frame_source: pose_world_frame
+    observation.images.wrist_left:
+      physical_camera: images.left_wrist
+      intrinsics:
+      - source: intrinsics.left_wrist
+        representation: k34_zero_column
+    observation.images.wrist_right:
+      physical_camera: images.right_wrist
+      intrinsics:
+      - source: intrinsics.right_wrist
+        representation: k34_zero_column
+aggregate:
+  repo_id: ego_20261009/yam_bimanual_480x640_30fps_with_rgb_timestamp
+  output_root: /mnt/cloudrobo/sfs_turbo_wam/f00852080/project/output/egoverse_20261009_30fps_video/yam_bimanual_480x640_30fps_with_rgb_timestamp/aggregated
