@@ -1,0 +1,8 @@
+# EgoVerse conversion, CLI / Ray Data and LeRobot aggregation.
+# Python 3.12; transitive dependencies are supplied by the dataset extra.
+lerobot[dataset]==0.6.0
+zarr==3.1.3
+ray[default,data]==2.53.0
+
+# Optional HDF5 reader: pip install h5py==3.16.0
+# Optional MCAP ROS 2 reader: pip install mcap-ros2-support==0.6.0
