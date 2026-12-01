@@ -312,7 +312,8 @@ def _iter_mcap_ros2(path: Path, topics: list[str]) -> Iterator[tuple[str, int, A
         topic = getattr(getattr(item, "channel", None), "topic", None)
         if topic is None or topic not in wanted:
             continue
-        yield topic, int(item.log_time), item.ros_msg
+        # mcap-ros2-support exposes log_time as datetime; retain integer ns.
+        yield topic, int(item.log_time_ns), item.ros_msg
 
 
 def _iter_rosbags(path: Path, topics: list[str]) -> Iterator[tuple[str, int, Any]]:

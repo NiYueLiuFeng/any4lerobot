@@ -40,6 +40,14 @@ class EpisodeReader(ABC):
     def validate(self, path: str | Path) -> None:
         """Optional cheap check performed before conversion starts."""
 
+    def read_episode_metadata(self, path: str | Path) -> dict[str, Any]:
+        """Read episode metadata independently of frames; default has none."""
+        return {}
+
+    def physical_camera(self, source: str) -> str:
+        """Resolve a mapped image source to its physical member identifier."""
+        return source
+
     def accepts_input(self, path: str | Path) -> bool:
         """Return False to keep a discovered file from becoming a task.
 
@@ -50,6 +58,13 @@ class EpisodeReader(ABC):
         """
 
         return True
+
+    def reset_discovery_stats(self) -> None:
+        """Start a fresh scan's optional reader diagnostics."""
+
+    def discovery_stats(self) -> dict[str, Any]:
+        """Return optional selection counters and bounded error examples."""
+        return {}
 
 
 @dataclass

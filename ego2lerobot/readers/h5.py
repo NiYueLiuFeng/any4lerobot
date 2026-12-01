@@ -143,6 +143,14 @@ class H5Reader(EpisodeReader):
             resolved.append((item.source, dataset, item.axis))
         return resolved
 
+    def read_episode_metadata(self, path: str | Path) -> dict[str, Any]:
+        import h5py
+        with h5py.File(path, 'r') as handle:
+            return _decode_attrs(handle.attrs)
+
+    def physical_camera(self, source: str) -> str:
+        return next((item.path for item in self.arrays if item.source == source), source)
+
     def iter_frames(self, path: str | Path) -> Iterator[dict[str, Any]]:
         import h5py
         import numpy as np

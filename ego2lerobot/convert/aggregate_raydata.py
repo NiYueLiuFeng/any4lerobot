@@ -57,6 +57,7 @@ from ego2lerobot.common.state import (
 )
 from ego2lerobot.common.types import TaskResult
 from ego2lerobot.config import PipelineConfig
+from ego2lerobot.calibration import has_episode_calibration
 
 
 class AggregateNotSupported(RuntimeError):
@@ -101,6 +102,8 @@ def aggregate_with_ray_data(
 
     target = Path(output_root or pipeline.aggregate_output_root)
     if (target / SUCCESS_MARKER).is_file() and not force:
+        if pipeline.calibration and not has_episode_calibration(target):
+            raise ValueError('existing aggregate lacks calibration; use --force or a fresh output directory')
         return target
 
     from lerobot.datasets.aggregate import finalize_aggregation, validate_all_metadata
@@ -169,6 +172,10 @@ def aggregate_with_ray_data(
     )
 
     finalize_aggregation(dst_meta, metas)
+
+    from ego2lerobot.calibration import validate_aggregation_calibration
+
+    validate_aggregation_calibration(roots, staging, required=bool(pipeline.calibration))
 
     marker = staging / SUCCESS_MARKER
     marker.write_text(
@@ -328,7 +335,9 @@ class _MetaView:
     """
 
     def __init__(self, info: dict[str, int], tasks):
-        self.info = info
+        # LeRobot 0.6.0 accesses DatasetInfo fields as attributes.
+        from types import SimpleNamespace
+        self.info = SimpleNamespace(**info)
         self.tasks = tasks
 
 

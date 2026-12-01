@@ -27,6 +27,22 @@ from ego2lerobot.config import PipelineConfig, PipelineConfigError
 from ego2lerobot.mapping import MappingConfig, MappingError
 
 
+class RayAddressTest(unittest.TestCase):
+    def test_local_starts_a_new_instance_even_with_a_cluster_in_environment(self):
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from ego2lerobot.common.ray_executor import RayExecutor, RayExecutorConfig
+
+        ray = SimpleNamespace(is_initialized=lambda: False, init=Mock())
+        with patch.dict('sys.modules', {'ray': ray}), patch.dict(os.environ, {'RAY_ADDRESS':'old-head:6379'}):
+            for configured, expected in ((None, 'local'), ('local', 'local'),
+                                         ('auto', 'auto'), ('head:6379', 'head:6379')):
+                with self.subTest(address=configured):
+                    RayExecutor(RayExecutorConfig(address=configured))._init_ray()
+                    self.assertEqual(ray.init.call_args.kwargs['address'], expected)
+
+
 class DiscoveryTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -157,6 +173,22 @@ class MappingTest(unittest.TestCase):
                     "features": {"x": {"dtype": "float32", "source": "a", "transforms": [{"op": "nope"}]}},
                 }
             )
+
+    def test_feature_source_metadata_preserves_names_and_order(self) -> None:
+        config = MappingConfig.from_dict({'fps':10, 'features': {
+            'one': {'dtype':'float32','shape':[1],'source':'raw.position'},
+            'fallback': {'dtype':'float32','shape':[1],'source':['preferred','fallback']},
+            'joined': {'dtype':'float32','shape':[2],'combine':'concat', 'sources':[
+                {'source':'pose','transforms':[{'op':'slice','stop':1}]},
+                {'source':'pose','transforms':[{'op':'slice','start':1,'stop':2}]}]},
+            'constant': {'dtype':'float32','shape':[1],'default':[0.]},
+        }})
+        features = config.lerobot_features()
+        self.assertEqual(features['one']['source'], 'raw.position')
+        self.assertEqual(features['fallback']['source'], ['preferred','fallback'])
+        self.assertEqual(features['joined']['source'], ['pose','pose'])
+        self.assertNotIn('source', features['constant'])
+        json.dumps(features)  # Metadata remains directly JSON serializable.
 
     def test_lerobot_shapes_are_tuples(self) -> None:
         config = MappingConfig.from_dict(
