@@ -5,6 +5,10 @@ import numpy as np
 UNITS = {'m': 1., 'cm': .01, 'mm': .001}
 DISTORTION_MODELS = {'opencv_brown_conrady': 5, 'opencv_rational': 8, 'fisheye_equidistant': 4}
 
+#: Standard flat intrinsics layout stored in the ``calibration`` column.
+#: Missing distortion coefficients are zero.
+INTRINSICS_NAMES = ['fx', 'fy', 'cx', 'cy', 'k1', 'k2', 'p1', 'p2', 'k3']
+
 
 def camera_matrix(value):
     matrix = np.asarray(value, dtype=np.float64)
@@ -42,7 +46,11 @@ def normalize_intrinsics(value, representation, shape):
         value = [[value['fx'], 0, value['cx']], [0, value['fy'], value['cy']], [0, 0, 1]]
     elif representation != 'k33':
         raise ValueError(f'unsupported intrinsics representation: {representation}')
-    return {'camera_matrix': camera_matrix(value).tolist(),
+    matrix = camera_matrix(value)
+    return {'camera_intrinsics': [float(matrix[0, 0]), float(matrix[1, 1]),
+                                  float(matrix[0, 2]), float(matrix[1, 2]),
+                                  0.0, 0.0, 0.0, 0.0, 0.0],
+            'name': list(INTRINSICS_NAMES),
             'image_width': shape[1], 'image_height': shape[0]}
 
 

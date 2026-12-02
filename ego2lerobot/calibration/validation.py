@@ -1,7 +1,7 @@
 """Validate the version-1 standard object for every adapter and storage reader."""
 from collections.abc import Mapping
 import numpy as np
-from .normalize import camera_matrix, rigid_matrix, DISTORTION_MODELS
+from .normalize import INTRINSICS_NAMES, rigid_matrix
 
 
 def validate_calibration(value, cameras=None):
@@ -12,23 +12,26 @@ def validate_calibration(value, cameras=None):
             raise ValueError('calibration cameras must be named objects')
         if cameras is not None and name not in cameras:
             raise ValueError(f'calibration references an unexported camera: {name}')
-        if not item or set(item)-{'camera_intrinsics', 'camera_extrinsics'}:
+        if not item or set(item)-{'camera_intrinsics', 'name', 'image_width', 'image_height', 'camera_extrinsics'}:
             raise ValueError(f'invalid calibration fields for {name}')
         if 'camera_intrinsics' in item:
-            spec = item['camera_intrinsics']
-            if not isinstance(spec, Mapping) or set(spec)-{'camera_matrix', 'image_width', 'image_height', 'distortion_model', 'distortion_coefficients'}:
-                raise ValueError(f'invalid camera_intrinsics fields for {name}')
-            camera_matrix(spec.get('camera_matrix'))
+            values = item['camera_intrinsics']
+            if (not isinstance(values, list) or len(values) != len(INTRINSICS_NAMES)
+                    or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                               and np.isfinite(v) for v in values)):
+                raise ValueError(f'camera_intrinsics must be {len(INTRINSICS_NAMES)} finite numbers '
+                                 f'[fx, fy, cx, cy, k1, k2, p1, p2, k3]')
+            if values[0] <= 0 or values[1] <= 0:
+                raise ValueError('camera_intrinsics requires positive fx and fy')
+            if item.get('name') != INTRINSICS_NAMES:
+                raise ValueError(f'camera_intrinsics name must be {INTRINSICS_NAMES}')
             for key in ('image_width', 'image_height'):
-                if type(spec.get(key)) is not int or spec[key] <= 0:
+                if type(item.get(key)) is not int or item[key] <= 0:
                     raise ValueError('image dimensions must be positive integers')
-            if cameras is not None and (spec['image_height'], spec['image_width']) != cameras[name].shape[:2]:
+            if cameras is not None and (item['image_height'], item['image_width']) != cameras[name].shape[:2]:
                 raise ValueError('calibration dimensions disagree with output images')
-            if 'distortion_coefficients' in spec or 'distortion_model' in spec:
-                expected = DISTORTION_MODELS.get(spec.get('distortion_model'))
-                coefficients = np.asarray(spec.get('distortion_coefficients'), dtype=float)
-                if expected is None or coefficients.shape != (expected,) or not np.isfinite(coefficients).all():
-                    raise ValueError('invalid distortion model/coefficient count')
+        elif 'name' in item or 'image_width' in item or 'image_height' in item:
+            raise ValueError(f'intrinsics metadata requires camera_intrinsics for {name}')
         if 'camera_extrinsics' in item:
             poses = item['camera_extrinsics']
             if not isinstance(poses, list) or not poses:

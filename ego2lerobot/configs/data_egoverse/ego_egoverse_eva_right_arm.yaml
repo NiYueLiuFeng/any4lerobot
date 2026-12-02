@@ -103,13 +103,33 @@ writer:
   vcodec: h264
   image_writer_threads: 4
 
-episode_metadata:
-  camera_intrinsics/front:
-    source: attrs.intrinsics.front_1
-    format: intrinsics
-  camera_extrinsics/left_wrist:
-    source: attrs.extrinsics.left
-    format: extrinsics
-  camera_extrinsics/right_wrist:
-    source: attrs.extrinsics.right
-    format: extrinsics
+# Standard per-episode camera calibration stored in the episodes parquet
+# `calibration` JSON column; no separate camera_intrinsics/* columns.
+calibration:
+  type: mapped
+  source:
+    type: reader_metadata
+  cameras:
+    observation.images.front:
+      intrinsics:
+      - source: intrinsics.front_1
+        representation: k34_zero_column
+      extrinsics:
+      - source: extrinsics.left
+        representation: matrix44
+        reference_frame: left_base
+        direction: camera_to_reference
+        translation_unit: m
+      - source: extrinsics.right
+        representation: matrix44
+        reference_frame: right_base
+        direction: camera_to_reference
+        translation_unit: m
+    observation.images.left_wrist:
+      intrinsics:
+      - source: intrinsics.left_wrist
+        representation: k34_zero_column
+    observation.images.right_wrist:
+      intrinsics:
+      - source: intrinsics.right_wrist
+        representation: k34_zero_column

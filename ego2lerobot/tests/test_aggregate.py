@@ -81,10 +81,11 @@ class AggregateTest(unittest.TestCase):
                 dataset.save_episode()
                 dataset.finalize()
                 write_calibration_records(source, {0: {
-                    "observation.images.front": {"camera_intrinsics": {
-                        "camera_matrix": [[100 + episode, 0, 2], [0, 100 + episode, 2], [0, 0, 1]],
+                    "observation.images.front": {
+                        "camera_intrinsics": [100 + episode, 100 + episode, 2, 2, 0, 0, 0, 0, 0],
+                        "name": ["fx", "fy", "cx", "cy", "k1", "k2", "p1", "p2", "k3"],
                         "image_width": 4, "image_height": 4,
-                    }}
+                    }
                 }})
                 (source / "_SUCCESS").touch()
                 results.append(TaskResult(
@@ -99,7 +100,7 @@ class AggregateTest(unittest.TestCase):
             calibration = list(iter_episode_calibrations(target))
             self.assertFalse((target / 'meta/calibration.json').exists())
             self.assertEqual([r['episode_index'] for r in calibration], [0, 1])
-            self.assertEqual([r['calibration']['observation.images.front']['camera_intrinsics']['camera_matrix'][0][0]
+            self.assertEqual([r['calibration']['observation.images.front']['camera_intrinsics'][0]
                               for r in calibration], [100, 101])
             self.assertNotIn('calibration', json.loads((target / "meta/info.json").read_text()))
             repeated=aggregate(pipeline,[TaskResult(task_id='merged',status='ok',output_path=str(target),episodes=2,frames=4)],output_root=root/'merged_again')

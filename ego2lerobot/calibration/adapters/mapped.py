@@ -123,9 +123,10 @@ class MappedCalibration(CalibrationAdapter):
                 if value is MISSING:
                     continue
                 intrinsics = normalize_intrinsics(value, rule['representation'], context.cameras[name].shape)
-                if 'camera_intrinsics' in item and not np.allclose(item['camera_intrinsics']['camera_matrix'], intrinsics['camera_matrix'], rtol=1e-6, atol=1e-6):
+                if 'camera_intrinsics' in item and not np.allclose(item['camera_intrinsics'], intrinsics['camera_intrinsics'], rtol=1e-6, atol=1e-6):
                     raise ValueError(f'intrinsics representations disagree: {name}')
-                item.setdefault('camera_intrinsics', intrinsics)
+                for key in ('camera_intrinsics', 'name', 'image_width', 'image_height'):
+                    item.setdefault(key, intrinsics[key])
             for rule in spec.get('extrinsics', []):
                 value = _value(data, rule)
                 if value is MISSING:
@@ -141,8 +142,14 @@ class MappedCalibration(CalibrationAdapter):
                 if value is not MISSING:
                     if 'camera_intrinsics' not in item:
                         raise ValueError('distortion requires camera intrinsics')
-                    item['camera_intrinsics'].update(distortion_model=rule['model'],
-                                                     distortion_coefficients=np.asarray(value, dtype=float).tolist())
+                    if rule['model'] != 'opencv_brown_conrady':
+                        raise ValueError('only opencv_brown_conrady can be stored in the '
+                                         '9-value camera_intrinsics layout')
+                    coefficients = np.asarray(value, dtype=float)
+                    if (coefficients.shape != (DISTORTION_MODELS[rule['model']],)
+                            or not np.isfinite(coefficients).all()):
+                        raise ValueError('invalid distortion coefficient count')
+                    item['camera_intrinsics'][4:9] = [float(v) for v in coefficients]
             if item:
                 result[name] = item
         validate_calibration(result, context.cameras)

@@ -386,8 +386,7 @@ def _write_episodes_file(item: dict[str, Any]) -> dict[str, Any]:
 
     src_path = Path(item["src_root"]) / item["src_rel"]
     # Keep the source schema: pandas cannot represent fixed-size lists, so a
-    # plain read/write round-trip would turn camera_intrinsics/front_1 from
-    # fixed_size_list<float>[8] into list<float>.
+    # plain read/write round-trip would change list column types.
     source_schema = pq.read_schema(src_path)
     frame = pd.read_parquet(src_path)
 

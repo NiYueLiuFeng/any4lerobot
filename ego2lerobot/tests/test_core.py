@@ -750,7 +750,7 @@ class ReaderAndWorkerTest(unittest.TestCase):
         return path
 
     def test_worker_writes_episode_metadata_columns(self) -> None:
-        """Episode metadata must land in the episodes parquet, EgoDemo-style."""
+        """Raw episode metadata must land in the episodes parquet."""
 
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -759,11 +759,8 @@ class ReaderAndWorkerTest(unittest.TestCase):
 
         config_path = self._config_with_episode_metadata(
             {
-                "camera_intrinsics/front_1": {
-                    "format": "intrinsics",
-                    "value": [800.0, 810.0, 320.0, 240.0],
-                },
                 "operator_id": {"value": "op-7"},
+                "quality_flags": {"value": [1.0, 2.0, 3.0]},
             },
             "pipeline_meta.json",
         )
@@ -773,15 +770,10 @@ class ReaderAndWorkerTest(unittest.TestCase):
 
         path = Path(task.output_path) / "meta/episodes/chunk-000/file-000.parquet"
         table = pq.read_table(path)
-        self.assertEqual(
-            table.schema.field("camera_intrinsics/front_1").type,
-            pa.list_(pa.float32(), 8),
-        )
-        self.assertEqual(
-            table.column("camera_intrinsics/front_1")[0].as_py(),
-            [800.0, 810.0, 320.0, 240.0, 0.0, 0.0, 0.0, 0.0],
-        )
         self.assertEqual(table.column("operator_id")[0].as_py(), "op-7")
+        self.assertTrue(pa.types.is_list(table.schema.field("quality_flags").type))
+        self.assertEqual(table.column("quality_flags")[0].as_py(), [1.0, 2.0, 3.0])
+        self.assertNotIn("camera_intrinsics/front_1", table.schema.names)
 
     def test_aggregate_episodes_rewrite_keeps_metadata_types(self) -> None:
         import pyarrow as pa
@@ -791,12 +783,7 @@ class ReaderAndWorkerTest(unittest.TestCase):
         from ego2lerobot.convert.worker import process_batch
 
         config_path = self._config_with_episode_metadata(
-            {
-                "camera_intrinsics/front_1": {
-                    "format": "intrinsics",
-                    "value": [1.0, 2.0, 3.0, 4.0],
-                }
-            },
+            {"quality_flags": {"value": [1.0, 2.0, 3.0]}},
             "pipeline_agg.json",
         )
         task = ConversionTask("agg", self.h5_path, self.output / "agg")
@@ -821,8 +808,8 @@ class ReaderAndWorkerTest(unittest.TestCase):
         )
         table = pq.read_table(dst)
         self.assertEqual(
-            table.schema.field("camera_intrinsics/front_1").type,
-            pa.list_(pa.float32(), 8),
+            table.schema.field("quality_flags").type,
+            pa.list_(pa.float64()),
         )
 
     def test_episode_metadata_resolves_attrs_with_literal_fallback(self) -> None:
@@ -830,48 +817,26 @@ class ReaderAndWorkerTest(unittest.TestCase):
 
         config_path = self._config_with_episode_metadata(
             {
-                "camera_intrinsics/front_1": {
-                    "source": "attrs.intrinsics.front_1",
-                    "format": "intrinsics",
-                    "value": [1.0, 2.0, 3.0, 4.0],
+                "operator_id": {
+                    "source": "attrs.operator_id",
+                    "value": "unknown",
                 },
-                "camera_extrinsics/front_1": {
-                    "source": "attrs.extrinsics.front_1",
-                    "format": "extrinsics",
-                },
+                "notes": {"source": "attrs.notes"},
             },
             "pipeline_attrs.json",
         )
         pipeline = PipelineConfig.load(config_path)
 
-        attrs = {
-            "intrinsics": {
-                "front_1": [[700.0, 0.0, 320.0], [0.0, 705.0, 240.0], [0.0, 0.0, 1.0]]
-            },
-            "extrinsics": {"front_1": np.eye(4, dtype=np.float32).tolist()},
-        }
-        entries = {
-            key: values for key, values, _ in _episode_metadata_values(pipeline, attrs)
-        }
-        self.assertEqual(
-            entries["camera_intrinsics/front_1"],
-            [700.0, 705.0, 320.0, 240.0, 0.0, 0.0, 0.0, 0.0],
-        )
-        self.assertEqual(
-            entries["camera_extrinsics/front_1"],
-            [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-        )
+        attrs = {"operator_id": "op-9", "notes": ["a", "b"]}
+        entries = dict(_episode_metadata_values(pipeline, attrs))
+        self.assertEqual(entries["operator_id"], "op-9")
+        self.assertEqual(entries["notes"], ["a", "b"])
 
-        # No calibration in attrs: the literal fallback fills the intrinsics
-        # entry (4 values padded to 8), the source-only entry is skipped.
-        fallback = {
-            key: values for key, values, _ in _episode_metadata_values(pipeline, {})
-        }
-        self.assertEqual(
-            fallback["camera_intrinsics/front_1"],
-            [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0],
-        )
-        self.assertNotIn("camera_extrinsics/front_1", fallback)
+        # No attrs: the literal fallback fills operator_id, while the
+        # source-only entry is skipped.
+        fallback = dict(_episode_metadata_values(pipeline, {}))
+        self.assertEqual(fallback["operator_id"], "unknown")
+        self.assertNotIn("notes", fallback)
 
 
 class StateTest(unittest.TestCase):
@@ -988,21 +953,20 @@ class PipelineConfigTest(unittest.TestCase):
             "features": {"x": {"dtype": "float32", "source": "a"}},
             "reader": {"type": "h5", "arrays": {"a": "/a"}},
             "episode_metadata": {
-                "camera_intrinsics/front_1": {
-                    "source": "attrs.intrinsics.front_1",
-                    "format": "intrinsics",
+                "operator_id": {
+                    "source": "attrs.operator_id",
                 },
-                "operator_id": {"value": "op-7"},
+                "site": {"value": "lab-a"},
             },
         }
         pipeline = PipelineConfig.from_dict(payload)
         self.assertEqual(
             sorted(pipeline.episode_metadata),
-            ["camera_intrinsics/front_1", "operator_id"],
+            ["operator_id", "site"],
         )
         self.assertEqual(
             pipeline.describe()["episode_metadata"],
-            ["camera_intrinsics/front_1", "operator_id"],
+            ["operator_id", "site"],
         )
 
     def test_episode_metadata_rejects_invalid_entries(self) -> None:
@@ -1013,9 +977,11 @@ class PipelineConfigTest(unittest.TestCase):
             "reader": {"type": "h5", "arrays": {"a": "/a"}},
         }
         invalid = [
-            {"camera_intrinsics/x": {"format": "intrinsics"}},  # no source/value
-            {"camera_intrinsics/x": {"value": [1.0, 2.0], "format": "bogus"}},
-            {"camera_intrinsics/x": {"value": "not-a-sequence", "format": "intrinsics"}},
+            {"camera_intrinsics/x": {"value": [1.0, 2.0]}},  # use calibration
+            {"camera_extrinsics/x": {"value": [1.0]}},  # use calibration
+            {"operator_id": {"format": "intrinsics"}},  # removed format
+            {"operator_id": {"format": "bogus"}},
+            {"operator_id": {}},  # no source/value
             {"episode_index": {"value": 1}},  # reserved column
             {"stats/x": {"value": 1}},  # reserved prefix
         ]

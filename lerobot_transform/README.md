@@ -72,27 +72,34 @@ transforms:
     axis: -1
 ```
 
-## episode_metadata（meta/episodes 列）
+## episode_metadata（calibration 字段）
 
-可选的 `episode_metadata` 把每个 episode 一条的列写进
-`meta/episodes/*/*.parquet`。目前支持把逐帧位姿 feature
+可选的 `episode_metadata` 把每个 episode 一条的相机外参写进
+`meta/episodes/*/*.parquet` 的 `calibration`（JSON 字符串）和
+`calibration_version`（int32）列。目前支持把逐帧位姿 feature
 （`[x, y, z, qw, qx, qy, qz]`，camera_to_world `T_wc`）转成 4x4 外参：
 
 ```yaml
 episode_metadata:
   camera_extrinsics/head_left:
     input: observation.state.head_left_camera  # 可以是本次 transforms 的输出
-    format: extrinsics                         # 4x4 行优先 -> 16 个 float32
+    format: extrinsics                         # 4x4 T_wc
     frame: first                               # 取 episode 首帧
+    reference_frame: world                     # T_wc 所在的参考系
 ```
 
-- 列类型与 ego2lerobot 的 `camera_extrinsics/<camera>` 一致：
-  `fixed_size_list<float32>[16]`，`T_wc`（camera→world）。
+- `T_wc` 以 `camera_to_reference`、米为单位写入 `calibration`，不再生成
+  `camera_extrinsics/<camera>` 列。
 - `input` 可以引用源数据集已有的 feature，也可以引用同一个配置文件里
   `transforms` 刚生成的 feature。
+- 源数据集已有的 `camera_intrinsics/<camera>` 列（8 值
+  `[fx, fy, cx, cy, k1, k2, p1, p2]`）会自动迁移到同一 `calibration` 对象：
+  内参变为 `[fx, fy, cx, cy, k1, k2, p1, p2, 0]`，并补 `name` 与
+  `image_width` / `image_height`。迁移后这些列从 episodes parquet 中删除。
+- `calibration` 的相机键使用 `observation.images.<camera>`，由列名后缀与
+  `info.json` 的图像 feature 匹配；匹配不到会报错。
 - 除这里声明的列和 `stats/<输出>/*` 外，`meta/episodes` 的其它列
-  （`camera_intrinsics/*`、`quality/*`、视频区间、uuid…）原样保留，写回后
-  会逐列校验。
+  （`quality/*`、视频区间、uuid…）原样保留，写回后会逐列校验。
 
 字段名解析规则：先精确匹配数据集里的 feature 名；再尝试
 `obs.X → observation.state.X` / `observation.X`，`state.X → observation.state.X`；

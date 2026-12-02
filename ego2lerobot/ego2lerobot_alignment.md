@@ -44,34 +44,37 @@
 | `calibration` | string | 标准相机标定对象的 JSON 字符串；缺少全部标定时为字符串 `"{}"` |
 | `calibration_version` | int32 | 当前标定结构版本，值为 1 |
 
-可选畸变同时提供 `distortion_model` 和 `distortion_coefficients`，支持 `opencv_brown_conrady`（5 项）、`opencv_rational`（8 项）、`fisheye_equidistant`（4 项）；缺少时省略。K/R/t 数值有限，R 必须为合法旋转，外参统一为相机→明确参考系、平移单位米。当前仅支持集内固定标定；图像几何变换未同步支持时直接报错。
+内参统一为 9 个值 `[fx, fy, cx, cy, k1, k2, p1, p2, k3]`，同级 `name` 给出每个值的名称；缺失畸变时 `k1..k3, p1, p2` 为 0。可选畸变仅支持 `opencv_brown_conrady`（5 项），其它模型无法放入该布局会被拒绝。K/R/t 数值有限，R 必须为合法旋转，外参统一为相机→明确参考系、平移单位米。当前仅支持集内固定标定；图像几何变换未同步支持时直接报错。
 
 下面是 `json.loads(row["calibration"])` 后的内容示例，并不是独立 JSON 文件。数值仅示意，实际来自每集。
 
 ```json
 {
   "observation.images.front": {
-    "camera_intrinsics": {
-      "camera_matrix": [
-        [
-          615.0,
-          0.0,
-          320.0
-        ],
-        [
-          0.0,
-          615.0,
-          240.0
-        ],
-        [
-          0.0,
-          0.0,
-          1.0
-        ]
-      ],
-      "image_width": 640,
-      "image_height": 480
-    },
+    "camera_intrinsics": [
+      615.0,
+      615.0,
+      320.0,
+      240.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "name": [
+      "fx",
+      "fy",
+      "cx",
+      "cy",
+      "k1",
+      "k2",
+      "p1",
+      "p2",
+      "k3"
+    ],
+    "image_width": 640,
+    "image_height": 480,
     "camera_extrinsics": [
       {
         "reference_frame": "left_base",
@@ -108,9 +111,9 @@
 | JSON 内部字段 | 含义 |
 |---|---|
 | `observation.images.<相机名>` | 与图像 feature 对应的标准相机名称 |
-| `camera_intrinsics.camera_matrix` | 3×3 相机内参矩阵 K，由源 `[K｜0]` 校验后取左侧 3×3 |
-| `camera_intrinsics.image_width` / `image_height` | 源图像尺寸 |
-| `camera_intrinsics.distortion_coefficients` | 镜头畸变参数，仅有适用于当前图像的来源时写入；未提供则省略 |
+| `camera_intrinsics` | 9 个值 `[fx, fy, cx, cy, k1, k2, p1, p2, k3]`；由源 `[K｜0]` 校验后取左侧 3×3 的 fx/fy/cx/cy，畸变缺失补 0 |
+| `name` | 与 `camera_intrinsics` 等长的名称列表 |
+| `image_width` / `image_height` | 源图像尺寸，与相机 feature 的 H/W 一致 |
 | `camera_extrinsics` | 外参列表 |
 | `camera_extrinsics[].reference_frame` | 外参使用的参考坐标系 |
 | `camera_extrinsics[].transform_direction` | 变换方向，如 camera_to_reference 即 `p_reference = R @ p_camera + t` |

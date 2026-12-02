@@ -65,19 +65,24 @@ transforms:
       - op: astype
         dtype: float32
 
-# 相机外参写入 meta/episodes（每个 episode 一条）：
-#   camera_extrinsics/<camera> = 4x4 行优先展平的 16 个 float32
-#   T_wc（camera_to_world），取该 episode 首帧的相机位姿；
-#   与 ego2lerobot 的 episode_metadata format: extrinsics 一致。
-# 内参 camera_intrinsics/<camera> 由源数据复制而来，不在这里处理。
+# 相机标定统一写入 meta/episodes 的 calibration（JSON 字符串）+
+# calibration_version（int32）两列，不再生成 camera_intrinsics/* 或
+# camera_extrinsics/* 列。
+# 内参：源数据的 camera_intrinsics/<camera>（8 值
+#   [fx, fy, cx, cy, k1, k2, p1, p2]）自动迁移为
+#   [fx, fy, cx, cy, k1, k2, p1, p2, k3]（k3=0），并补 name 与图像宽高。
+# 外参：下面按 episode 首帧相机位姿（T_wc，camera→world）生成，
+#   reference_frame 即位姿所在的 world 坐标系名称；平移单位按米写入。
 # 只有 head_left / head_right 有位姿数据；wrist 相机没有外参。
 episode_metadata:
   camera_extrinsics/head_left:
     input: observation.state.head_left_camera_pose
     format: extrinsics
     frame: first
+    reference_frame: world
 
   camera_extrinsics/head_right:
     input: observation.state.head_right_camera_pose
     format: extrinsics
     frame: first
+    reference_frame: world

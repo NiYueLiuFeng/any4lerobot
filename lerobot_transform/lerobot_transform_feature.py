@@ -45,17 +45,23 @@ ops not allowed there)::
       output: observation.state.hand_keypoints
       combine: concat
 
-Optional ``episode_metadata`` writes per-episode columns into
-``meta/episodes`` (e.g. camera extrinsics from a per-frame pose feature). The
-pose ``[x, y, z, qw, qx, qy, qz]`` is ``camera_to_world`` (``T_wc``), the
-first frame of each episode is used, and the 4x4 matrix is stored row-major as
-16 floats -- the layout ego2lerobot uses for ``camera_extrinsics/<camera>``::
+Optional ``episode_metadata`` contributes per-episode camera extrinsics to the
+standard ``calibration`` columns in ``meta/episodes`` (e.g. from a per-frame
+pose feature). The pose ``[x, y, z, qw, qx, qy, qz]`` is ``camera_to_world``
+(``T_wc``) and the first frame of each episode is used::
 
     episode_metadata:
       camera_extrinsics/head_left:
         input: observation.state.head_left_camera   # produced above, or existing
-        format: extrinsics                          # 4x4 -> 16 float32, T_wc
+        format: extrinsics                          # 4x4 T_wc
         frame: first
+        reference_frame: world
+
+Existing source ``camera_intrinsics/<camera>`` columns (the EgoDemo
+``[fx, fy, cx, cy, k1, k2, p1, p2]`` layout) are migrated into the same
+``calibration`` JSON object and removed from the output.  The written layout is
+``camera_intrinsics: [fx, fy, cx, cy, k1, k2, p1, p2, k3]`` plus its ``name``
+list and ``image_width`` / ``image_height``; missing distortion is zero-filled.
 
 ``combine: concat`` / ``stack`` join along ``axis`` (default ``0``), so a
 per-keypoint pose column can be built without transposing::
@@ -126,9 +132,13 @@ _TRANSFORM_KEYS = {
     "input", "inputs", "source", "sources", "output",
     "combine", "axis", "key_name", "names", "transforms", "dtype", "shape",
 }
-_EPISODE_METADATA_KEYS = {"input", "source", "format", "frame"}
-#: Only pose -> 4x4 makes sense here; stats/quality columns are not modelled.
+#: The only supported episode metadata source is a pose -> extrinsic.
+_EPISODE_METADATA_KEYS = {"input", "source", "format", "frame", "reference_frame"}
 _EPISODE_METADATA_FORMATS = {"extrinsics"}
+_INTRINSICS_PREFIX = "camera_intrinsics/"
+_EXTRINSICS_PREFIX = "camera_extrinsics/"
+#: Flat intrinsics layout written to ``calibration``; missing distortion is 0.
+_INTRINSICS_NAMES = ["fx", "fy", "cx", "cy", "k1", "k2", "p1", "p2", "k3"]
 #: LeRobot owns these ``meta/episodes`` columns.
 _EPISODE_METADATA_RESERVED = {
     "episode_index", "tasks", "length", "dataset_from_index", "dataset_to_index",
@@ -166,13 +176,14 @@ class FeatureTransform:
 
 @dataclass(frozen=True)
 class EpisodeMetadataSpec:
-    """One per-episode column written into ``meta/episodes``."""
+    """One camera extrinsic contributed to the ``calibration`` columns."""
 
     column: str
     #: Pose feature ``[x, y, z, qw, qx, qy, qz]`` in ``camera_to_world`` (T_wc).
     input: str
     format: str = "extrinsics"
     frame: str = "first"
+    reference_frame: str = "world"
 
 
 def _episode_metadata(raw: Any) -> dict[str, EpisodeMetadataSpec]:
@@ -184,6 +195,12 @@ def _episode_metadata(raw: Any) -> dict[str, EpisodeMetadataSpec]:
             ("meta/", "stats/", "data/", "videos/")
         ):
             raise ConfigError(f"{where}: column name is reserved by LeRobot")
+        if not column.startswith(_EXTRINSICS_PREFIX) or column == _EXTRINSICS_PREFIX:
+            raise ConfigError(
+                f"{where}: episode_metadata only supports "
+                f"{_EXTRINSICS_PREFIX}<camera>; calibration is written to the "
+                "'calibration' column"
+            )
         entry = _mapping(value, where, _EPISODE_METADATA_KEYS)
         field = entry.get("input") or entry.get("source")
         if not isinstance(field, str) or not field.strip():
@@ -198,8 +215,12 @@ def _episode_metadata(raw: Any) -> dict[str, EpisodeMetadataSpec]:
             raise ConfigError(
                 f"{where}.frame must be 'first' (one matrix per episode), got {frame!r}"
             )
+        reference_frame = str(entry.get("reference_frame") or "world").strip()
+        if not reference_frame:
+            raise ConfigError(f"{where}.reference_frame must be a non-empty frame name")
         specs[column] = EpisodeMetadataSpec(
-            column=column, input=field.strip(), format=fmt, frame=frame
+            column=column, input=field.strip(), format=fmt, frame=frame,
+            reference_frame=reference_frame,
         )
     return specs
 
@@ -806,9 +827,11 @@ def _assert_untouched(
     """Fail if a column outside ``allowed`` is missing or altered.
 
     ``info.json`` / ``meta/episodes`` may carry producer-specific columns
-    (camera intrinsics, quality flags, video timestamps, …). The rewrite must
-    only replace the configured outputs and ``stats/<output>/*``; everything
-    else is carried over unchanged.
+    (quality flags, video timestamps, …). The rewrite must only replace the
+    configured outputs, ``stats/<output>/*`` and the calibration columns;
+    everything else is carried over unchanged.  ``camera_intrinsics/*`` columns
+    are listed in ``allowed`` because they are intentionally migrated into
+    ``calibration``.
     """
 
     lost = (set(before.column_names) - set(after.column_names)) - allowed
@@ -823,12 +846,99 @@ def _assert_untouched(
         )
 
 
+def _camera_features(info: Mapping[str, Any]) -> dict[str, tuple[int, int, int]]:
+    shapes: dict[str, tuple[int, int, int]] = {}
+    for name, feature in (info.get("features") or {}).items():
+        if isinstance(feature, Mapping) and feature.get("dtype") in {"image", "video"}:
+            shape = feature.get("shape")
+            if isinstance(shape, (list, tuple)) and len(shape) == 3:
+                shapes[name] = tuple(int(value) for value in shape)
+    return shapes
+
+
+def _calibration_camera(
+    column: str, prefix: str, cameras: Mapping[str, tuple[int, int, int]], where: str
+) -> tuple[str, int, int]:
+    """Resolve ``camera_intrinsics/<cam>`` to the image feature and its size."""
+
+    suffix = column[len(prefix):]
+    feature = f"observation.images.{suffix}"
+    if feature not in cameras:
+        raise ConfigError(
+            f"{where}: {column!r} has no matching image feature {feature!r} in info.json"
+        )
+    height, width = cameras[feature][:2]
+    return feature, width, height
+
+
+def _intrinsics_entry(values: Any, width: int, height: int, where: str) -> dict[str, Any]:
+    if (
+        not isinstance(values, list)
+        or len(values) != 8
+        or not all(
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            for value in values
+        )
+    ):
+        raise ConfigError(
+            f"{where}: camera_intrinsics must be 8 finite numbers "
+            "[fx, fy, cx, cy, k1, k2, p1, p2]"
+        )
+    return {
+        "camera_intrinsics": [float(value) for value in values] + [0.0],
+        "name": list(_INTRINSICS_NAMES),
+        "image_width": width,
+        "image_height": height,
+    }
+
+
+def _extrinsics_entry(
+    values: Any, reference_frame: str, where: str
+) -> dict[str, Any]:
+    matrix = np.asarray(values, dtype=float)
+    if matrix.shape != (16,) or not np.isfinite(matrix).all():
+        raise ConfigError(f"{where}: extrinsics must be 16 finite floats")
+    matrix = matrix.reshape(4, 4)
+    return {
+        "reference_frame": reference_frame,
+        "transform_direction": "camera_to_reference",
+        "translation_unit": "m",
+        "rotation_matrix": matrix[:3, :3].tolist(),
+        "translation_vector": matrix[:3, 3].tolist(),
+    }
+
+
+def _sync_hf_calibration(table: pa.Table, dropped: Sequence[str]) -> pa.Table:
+    """Keep an optional Hugging Face schema description in sync."""
+
+    metadata = dict(table.schema.metadata or {})
+    raw = metadata.get(b"huggingface")
+    if not raw:
+        return table
+    hf = json.loads(raw)
+    features = hf.setdefault("info", {}).setdefault("features", {})
+    for name in dropped:
+        features.pop(name, None)
+    features["calibration"] = {"dtype": "string", "_type": "Value"}
+    features["calibration_version"] = {"dtype": "int32", "_type": "Value"}
+    metadata[b"huggingface"] = json.dumps(hf).encode("utf-8")
+    return table.replace_schema_metadata(metadata)
+
+
 def _update_episode_stats(
     root: Path,
     per_episode: Mapping[str, Mapping[int, Mapping[str, np.ndarray]]],
-    episode_metadata: Mapping[str, Mapping[int, list[float]]] = {},
+    info: Mapping[str, Any],
+    metadata_values: Mapping[str, Mapping[int, list[float]]] = {},
+    episode_metadata: Mapping[str, EpisodeMetadataSpec] = {},
 ) -> None:
+    from ego2lerobot.calibration import CameraBinding, validate_calibration
+
     targets = set(per_episode)
+    shapes = _camera_features(info)
+    bindings = {name: CameraBinding(name, shape) for name, shape in shapes.items()}
     for path in sorted((root / "meta" / "episodes").rglob("*.parquet")):
         original = pq.read_table(path)
         table = original
@@ -851,26 +961,80 @@ def _update_episode_stats(
                 arrow_type = pa.list_(pa.int64()) if key == "count" else pa.list_(pa.float64())
                 table = table.append_column(f"stats/{name}/{key}", pa.array(values, type=arrow_type))
 
-        for column, by_episode in episode_metadata.items():
-            missing = [index for index in episode_ids if index not in by_episode]
-            if missing:
-                raise ConfigError(f"episodes {missing} have no {column!r} value")
-            if column in table.column_names:
-                table = table.drop_columns([column])
-            table = table.append_column(
-                column,
-                pa.array([by_episode[index] for index in episode_ids], type=pa.list_(pa.float32(), 16)),
-            )
+        intrinsics_columns = [
+            column for column in table.column_names if column.startswith(_INTRINSICS_PREFIX)
+        ]
+        has_calibration = "calibration" in table.column_names
+        if intrinsics_columns or metadata_values or has_calibration:
+            rows = []
+            for row_index, episode in enumerate(episode_ids):
+                if has_calibration:
+                    text = table.column("calibration")[row_index].as_py()
+                    row = {} if not text else json.loads(text)
+                    if not isinstance(row, dict):
+                        raise ConfigError(f"{path}: calibration must be a JSON object")
+                else:
+                    row = {}
+                for column in intrinsics_columns:
+                    camera, width, height = _calibration_camera(
+                        column, _INTRINSICS_PREFIX, shapes, path
+                    )
+                    row.setdefault(camera, {})
+                    row[camera].update(
+                        _intrinsics_entry(
+                            table.column(column)[row_index].as_py(), width, height,
+                            f"{path}:{column}",
+                        )
+                    )
+                for column, by_episode in metadata_values.items():
+                    spec = episode_metadata.get(column)
+                    if spec is None:
+                        raise ConfigError(f"missing episode_metadata spec for {column!r}")
+                    values = by_episode.get(episode)
+                    if values is None:
+                        raise ConfigError(f"episodes {episode} have no {column!r} value")
+                    camera, _, _ = _calibration_camera(
+                        column, _EXTRINSICS_PREFIX, shapes, path
+                    )
+                    entry = _extrinsics_entry(values, spec.reference_frame, f"{path}:{column}")
+                    item = row.setdefault(camera, {})
+                    extrinsics = item.setdefault("camera_extrinsics", [])
+                    extrinsics[:] = [
+                        pose for pose in extrinsics
+                        if pose.get("reference_frame") != entry["reference_frame"]
+                    ]
+                    extrinsics.append(entry)
+                validate_calibration(row, bindings)
+                rows.append(row)
 
-        # Only stats/<output>/* and the configured episode metadata may change;
-        # camera_intrinsics/*, quality/*, video ranges, task lists and any
-        # producer-specific columns stay.
+            dropped = intrinsics_columns + [
+                column for column in metadata_values if column in table.column_names
+            ]
+            table = table.drop_columns(dropped)
+            encoded = [
+                json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                for row in rows
+            ]
+            for name, array in (
+                ("calibration", pa.array(encoded, type=pa.string())),
+                ("calibration_version", pa.array([1] * len(rows), type=pa.int32())),
+            ):
+                if name in table.column_names:
+                    table = table.set_column(table.column_names.index(name), name, array)
+                else:
+                    table = table.append_column(name, array)
+            table = _sync_hf_calibration(table, dropped)
+
+        # Only stats/<output>/* and the calibration columns may change; the
+        # migrated camera_intrinsics/* columns are intentionally dropped.
         allowed = {
             column
             for column in original.column_names
             if any(column.startswith(f"stats/{name}/") for name in targets)
         }
-        allowed |= set(episode_metadata)
+        allowed |= set(intrinsics_columns)
+        allowed |= set(metadata_values)
+        allowed |= {"calibration", "calibration_version"}
         _assert_untouched(original, table, allowed, path)
         _write_parquet(table, path)
 
@@ -919,9 +1083,10 @@ def run(
         LOGGER.info("plan: %s = %s(%s)", spec.output, spec.combine, ", ".join(resolved))
     for column, spec in episode_metadata.items():
         LOGGER.info(
-            "plan: meta/episodes %s = %s pose of %s frame (4x4 T_wc, 16 floats)",
+            "plan: calibration %s = %s pose of %s frame (4x4 T_wc -> %s)",
             column, spec.frame,
             _resolve_metadata_input(spec.input, transforms, info["features"], aliases),
+            spec.reference_frame,
         )
 
     if dry_run:
@@ -977,7 +1142,7 @@ def run(
         )
     _write_json(stats, stats_path)
 
-    _update_episode_stats(destination, per_episode, metadata_values)
+    _update_episode_stats(destination, per_episode, info, metadata_values, episode_metadata)
     if destination != source:
         _assert_tree_preserved(source, destination)
 

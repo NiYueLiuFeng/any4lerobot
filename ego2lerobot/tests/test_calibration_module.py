@@ -76,9 +76,10 @@ class CalibrationModuleTest(unittest.TestCase):
         data={'K34':np.c_[np.asarray(K),np.zeros(3)].tolist(),
               'lens':{'fx':100,'fy':100,'cx':2,'cy':2,'width':4,'height':4}}
         result=adapter.resolve(context(data)).to_dict()[CAMERA]
-        self.assertEqual(result['camera_intrinsics']['camera_matrix'],K)
+        self.assertEqual(result['camera_intrinsics'],[100,100,2,2,0,0,0,0,0])
+        self.assertEqual(result['name'],['fx','fy','cx','cy','k1','k2','p1','p2','k3'])
+        self.assertEqual((result['image_width'],result['image_height']),(4,4))
         self.assertNotIn('camera_extrinsics',result)
-        self.assertNotIn('distortion_coefficients',result['camera_intrinsics'])
         for field, replacement, message in [('K34',[[100,0,2,1],[0,100,2,0],[0,0,1,0]],'fourth column'),
                 ('lens',{**data['lens'],'fx':1},'disagree'),
                 ('lens',{**data['lens'],'width':8},'dimensions')]:
@@ -99,14 +100,17 @@ class CalibrationModuleTest(unittest.TestCase):
             with self.subTest(key=key),self.assertRaises(ValueError):make_calibration(raw)
 
     def test_distortion_model_required_fields_and_bad_geometry(self):
-        raw=config();raw['cameras'][CAMERA]['distortion']={'source':'D','model':'fisheye_equidistant','required':True}
+        raw=config();raw['cameras'][CAMERA]['distortion']={'source':'D','model':'opencv_brown_conrady','required':True}
         adapter=make_calibration(raw)
-        data={'K':K,'D':[.1,.2,.3,.4]}
+        data={'K':K,'D':[.1,.2,.3,.4,.5]}
         result=adapter.resolve(context(data)).to_dict()
-        self.assertEqual(result[CAMERA]['camera_intrinsics']['distortion_coefficients'],data['D'])
-        for value in ([1,2], [0,0,0,float('nan')]):
+        self.assertEqual(result[CAMERA]['camera_intrinsics'],[100,100,2,2,.1,.2,.3,.4,.5])
+        for value in ([1,2], [0,0,0,0,float('nan')]):
             with self.assertRaises(ValueError):adapter.resolve(context({**data,'D':value}))
         with self.assertRaisesRegex(ValueError,'missing required'):adapter.resolve(context({'K':K}))
+        raw=config();raw['cameras'][CAMERA]['distortion']={'source':'D','model':'fisheye_equidistant'}
+        with self.assertRaisesRegex(ValueError,'opencv_brown_conrady'):
+            make_calibration(raw).resolve(context({'K':K,'D':[.1,.2,.3,.4]}))
         raw=config();raw['cameras'][CAMERA]['intrinsics']['required']=True
         with self.assertRaisesRegex(ValueError,'missing required'):make_calibration(raw).resolve(context({}))
         with self.assertRaises(ValueError):make_calibration(config()).resolve(context({'K':K,'T':np.zeros((4,4)).tolist()}))
@@ -121,7 +125,7 @@ class CalibrationModuleTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'metadata object'):make_calibration(raw).resolve(context({},root/'input.h5'))
         raw=config();raw['cameras'][CAMERA]['intrinsics']['source']='camera.K'
         result=make_calibration(raw).resolve(context({'camera.K':K})).to_dict()
-        self.assertEqual(result[CAMERA]['camera_intrinsics']['camera_matrix'],K)
+        self.assertEqual(result[CAMERA]['camera_intrinsics'],[100,100,2,2,0,0,0,0,0])
 
     def test_geometry_and_unexported_camera_rejected_at_config_load(self):
         raw=payload(config());raw['features'][CAMERA]['transforms']=[{'op':'slice','start':1}]
@@ -216,7 +220,8 @@ class CalibrationModuleTest(unittest.TestCase):
                 self.assertEqual(result.status,'ok',result.error)
                 self.assertTrue(has_episode_calibration(Path(result.output_path)))
                 record=list(iter_episode_calibrations(Path(result.output_path)))[0]['calibration']
-                self.assertEqual(record[CAMERA]['camera_intrinsics']['camera_matrix'],matrix)
+                self.assertEqual(record[CAMERA]['camera_intrinsics'],
+                                 [matrix[0][0],matrix[1][1],matrix[0][2],matrix[1][2],0,0,0,0,0])
                 np.testing.assert_allclose(record[CAMERA]['camera_extrinsics'][0]['translation_vector'],pose[:3,3])
                 results.append(result);expected.append(record)
             target=aggregate(pipeline,results,output_root=root/'merged')

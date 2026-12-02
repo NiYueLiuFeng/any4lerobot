@@ -18,8 +18,9 @@ def pipeline():
 
 
 def standard_record(number):
-    return {'camera':{'camera_intrinsics':{'camera_matrix':[[number,0,2],[0,100,2],[0,0,1]],
-                                         'image_width':4,'image_height':4}}}
+    return {'camera':{'camera_intrinsics':[number,100,2,2,0,0,0,0,0],
+                      'name':['fx','fy','cx','cy','k1','k2','p1','p2','k3'],
+                      'image_width':4,'image_height':4}}
 
 
 class CalibrationStorageTest(unittest.TestCase):

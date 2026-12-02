@@ -111,10 +111,11 @@ writer:
   use_videos: false
   image_writer_threads: 2
 
-# 每个 episode 一行的元数据，写进 meta/episodes/*.parquet（见 1.7）
+# 每个 episode 一行的普通元数据，写进 meta/episodes/*.parquet（见 1.7）
+# 相机内外参不写在这里，统一使用下方的 calibration（见 1.9）
 episode_metadata:
-  camera_intrinsics/front:              # 列名 = 相机名，与 observation.images.front 对齐
-    source: attrs.intrinsics.front_1    # 缺失时跳过这一列
+  operator_id:
+    source: attrs.operator_id        # 缺失时跳过这一列
 ```
 
 `PipelineConfig` 允许的顶层键是固定的（`config.py:48`）：
@@ -335,49 +336,30 @@ observation.state.hand_world:
     - {op: astype, dtype: float32}
 ```
 
-### 1.7 每个 episode 的元数据（相机内参/外参）
+### 1.7 每个 episode 的普通元数据
 
-逐帧 feature 写的是 `data/*.parquet`；而相机标定这类**每个 episode 一份**的值应写进
-`meta/episodes/chunk-000/file-000.parquet`（每个 episode 一行），和 reference 的
-EgoDemo 数据集一致：
+逐帧 feature 写的是 `data/*.parquet`；而每个 episode 一份的普通元数据（例如
+`operator_id`、站点、质量标记）可以写进
+`meta/episodes/chunk-000/file-000.parquet`（每个 episode 一行）：
 
 ```yaml
 episode_metadata:
-  camera_intrinsics/front:              # key 里的相机名与 feature 对应：
-    source: attrs.intrinsics.front_1    #   observation.images.front
-    format: intrinsics                  # 3x4 K -> [fx, fy, cx, cy, 0, 0, 0, 0]
-  camera_extrinsics/front:
-    source: attrs.extrinsics.front_1    # 可省略；EgoVerse 里是可选的 4x4
-    format: extrinsics                  # 4x4 -> 16 个 float（行优先）
+  operator_id:
+    source: attrs.operator_id    # 缺失时跳过这一列
+  site:
+    value: lab-a                 # 字面兜底
 ```
 
-列名（`/` 后面的相机名）由配置决定，建议与 `observation.images.*` 的后缀保持一致
-（`observation.images.right_wrist` → `camera_intrinsics/right_wrist`），这样按
-`observation.images.<cam>` 就能找到对应标定；`source` 才是 zarr 里的原始键名
-（例如 `attrs.intrinsics.front_1`）。
-
-- `source` 在第一帧的 reader attrs 上解析；EgoVerse 的 `attrs.intrinsics` 是
-  `{camera_key: 3x4 K}`，`attrs.extrinsics` 是 `{camera_key: 4x4}` 或 `None`。
-- `value` 是字面兜底：当 source 缺失时使用。例如样本 episode 没有标定，
-  可以写 `value: [fx, fy, cx, cy]`（4 个值会自动补成 8 个）。只给 `source`
-  不给 `value` 时，缺标定的 episode 直接跳过这一列，不会写错数据。
+- `source` 在第一帧的 reader attrs 上解析；`value` 在 source 缺失或为空时使用。
+  只给 `source` 不给 `value` 时，缺失的 episode 直接跳过这一列。
+- 值按原样写入：字符串写字符串列，数值序列写变长 `list` 列。
 - 写入发生在 `LeRobotDataset.finalize()` 之后、staging 目录 commit 之前，
-  用 pyarrow 重写 episodes 文件，因此列类型是
-  `fixed_size_list<element: float>[8]`（内参）/ `[16]`（外参），与 EgoDemo 相同。
-  LeRobot 自身的 `meta.save_episode` 只能写出变长 `list<double>`。
-- 聚合阶段（`convert/aggregate_raydata.py`）重写 episodes 文件时会按源 schema
-  把列 cast 回去，所以 `--aggregate` 之后类型仍然是 fixed-size list。
-- 列名就是 config 里的 key，读取时直接按列名取：
+  用 pyarrow 重写 episodes 文件。
+- **相机内参/外参不要写在这里。** `camera_intrinsics/*` 和
+  `camera_extrinsics/*` 键会被配置校验拒绝；统一使用 1.9 的 `calibration`
+  字段，避免同一份标定出现两套列。
 
-```python
-from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
-
-meta = LeRobotDatasetMetadata("ego/my_dataset", root="/data/lerobot/my_episode")
-meta.episodes[0]["camera_intrinsics/front"]
-```
-
-当前 worker 每个 dataset 只写一个 episode，因此 episodes parquet 只有一行；
-`episode_metadata` 的值会原样写到这一行。
+当前 worker 每个 dataset 只写一个 episode，因此 episodes parquet 只有一行。
 
 ### 1.8 EgoVerse 示例配置一览
 
@@ -386,12 +368,12 @@ meta.episodes[0]["camera_intrinsics/front"]
 下表中除 `ego_egoverse.yaml`（样本配置，位于 `configs/`）外，都在
 `ego2lerobot/configs/data_egoverse/` 下：
 
-| 配置 | 本体 | 相机 | state / action | episode_metadata |
+| 配置 | 本体 | 相机 | state / action | calibration |
 |---|---|---|---|---|
 | `ego_egoverse.yaml` | aria（样本） | 1 | — | 内参 front |
-| `ego_egoverse_yam.yaml` | `yam_bimanual` 480x640 | front + 双 wrist | 16 维（双 ee+gripper）+ joints_left/right[6] | 内参 front、外参 front |
+| `ego_egoverse_yam.yaml` | `yam_bimanual` 480x640 | front + 双 wrist | 16 维（双 ee+gripper）+ joints_left/right[6] | 内参 front/双 wrist、外参 front |
 | `ego_egoverse_yam_848.yaml` | `yam_bimanual` 480x848 | 同上 | 同上 | 同上 |
-| `ego_egoverse_eva.yaml` | `eva_bimanual` 480x640 | front + 双 wrist | 16 维 + joints_left/right[6] | 内参 front、外参 left_wrist/right_wrist |
+| `ego_egoverse_eva.yaml` | `eva_bimanual` 480x640 | front + 双 wrist | 16 维 + joints_left/right[6] | 内参 front/双 wrist、外参 front（left/right base） |
 | `ego_egoverse_eva_right_arm.yaml` | `eva_right_arm` 480x640 | front + 双 wrist | 8 维（右 ee+gripper）+ joints_right[6] | 同上 |
 | `ego_egoverse_human_bimanual.yaml` | `human_bimanual` 480x640 | front | 14 维（左右 ee，`state_to_action`） | 内参 front |
 | `ego_egoverse_human_bimanual_360x640.yaml` | 同上，360x640 | front | 同上 | 同上 |
@@ -402,7 +384,7 @@ meta.episodes[0]["camera_intrinsics/front"]
 几点约定：
 
 - **按分辨率拆配置而不是 resize**：内参的 `cx` 随原生宽度变化，缩放会让
-  `camera_intrinsics/front` 失效。
+  `calibration` 中的内参失效。
 - **人类 episode 没有 `cmd_*`**：`action` 用 `state_to_action` 取下一帧 ee pose，
   末帧钳制为自身（见 1.6）。
 - **单臂本体只取活跃那只手的字段**：人类单臂 episode 里另一只手的位姿是近零填充，
@@ -411,8 +393,9 @@ meta.episodes[0]["camera_intrinsics/front"]
   110，而 `human_right_arm` 约 4），转换只做 dtype 对齐，不做归一化；训练前按
   episode 检查数值范围。
 
-`episode_metadata` 与 `calibration`（见 1.9）是两套独立机制：前者按配置直接追加内参/外参列，
-后者写入标准化的 `calibration` / `calibration_version` 列，两者可以同时使用。
+`episode_metadata`（见 1.7）只写普通每集元数据；相机内外参统一由 `calibration`
+（见 1.9）写入标准化的 `calibration` / `calibration_version` 列，不再生成
+`camera_intrinsics/*` 或 `camera_extrinsics/*` 列。
 
 <a id="episode-相机标定"></a>
 
@@ -440,9 +423,18 @@ calibration:
 
 `cameras` 的键必须对应 `features` 中的图像/视频字段。独立文件将 source 改为 `{type: json, path: calibration.json}` 或 `{type: yaml, path: calibration.yaml}`；相对路径以 episode 目录为基准，输入为文件时以其父目录为基准。文件默认必需，参数规则默认允许缺失/null；各自可用 `required` 调整。
 
-内参支持 `k33`、`k34_zero_column`、`parameters`；外参支持 `matrix44`、`rotation_translation`、`quaternion_translation`（须声明 `quaternion_order: xyzw/wxyz`）。外参必须声明参考系、方向和单位（m/cm/mm），统一输出为 `camera_to_reference` 和米。可选畸变 `distortion: {source: D, model: fisheye_equidistant}`，也支持 `opencv_brown_conrady`、`opencv_rational`；缺失参数不补默认值。
+内参支持 `k33`、`k34_zero_column`、`parameters`；外参支持 `matrix44`、`rotation_translation`、`quaternion_translation`（须声明 `quaternion_order: xyzw/wxyz`）。外参必须声明参考系、方向和单位（m/cm/mm），统一输出为 `camera_to_reference` 和米。可选畸变 `distortion: {source: D, model: opencv_brown_conrady}`；统一内参布局只容纳 Brown-Conrady 的 `k1, k2, p1, p2, k3`，因此其它畸变模型会被拒绝，缺失畸变时这 5 项为 0。
 
-标准结果按 episode 写入 `meta/episodes/chunk-*/file-*.parquet` 的 `calibration`（JSON 字符串）和 `calibration_version`（int32，当前为 1）列，与同一行的 `episode_index` 关联；无参数时为 `"{}"`。转换、恢复和聚合均校验标定。当前仅支持集内固定标定；不支持改变图像几何的变换或时间偏移。
+标准结果按 episode 写入 `meta/episodes/chunk-*/file-*.parquet` 的 `calibration`（JSON 字符串）和 `calibration_version`（int32，当前为 1）列，与同一行的 `episode_index` 关联；无参数时为 `"{}"`。每台相机的对象形如：
+
+```json
+{"camera_intrinsics": [fx, fy, cx, cy, k1, k2, p1, p2, k3],
+ "name": ["fx", "fy", "cx", "cy", "k1", "k2", "p1", "p2", "k3"],
+ "image_width": 640, "image_height": 480,
+ "camera_extrinsics": [...]}
+```
+
+转换、恢复和聚合均校验标定。当前仅支持集内固定标定；不支持改变图像几何的变换或时间偏移。
 
 复杂来源可实现 `CalibrationAdapter.from_config()` 和 `resolve(EpisodeContext) -> EpisodeCalibration`，通过 `register_calibration()` 注册；Ray worker 推荐使用 `type: my_package.calibration:MyAdapter`，确保各节点可导入。内置 `ego_egoverse` 是带源字段检查的适配器，同样需要显式配置相机字段和坐标约定。
 

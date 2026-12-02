@@ -60,11 +60,14 @@ _PIPELINE_KEYS = {
     "episode_metadata",
 }
 
-#: How an ``episode_metadata`` entry turns its resolved value into a column.
-#: ``intrinsics`` accepts a 3x4 K (or a flat 4/8-vector) and writes the
-#: EgoDemo-compatible ``[fx, fy, cx, cy, 0, 0, 0, 0]``; ``extrinsics`` accepts
-#: a 4x4 matrix (or a flat 16-vector); ``raw`` writes the value untouched.
-_EPISODE_METADATA_FORMATS = {"raw", "intrinsics", "extrinsics"}
+#: ``episode_metadata`` values are written as-is.  Camera intrinsics and
+#: extrinsics must go through the ``calibration`` section instead, which owns
+#: the standard ``calibration`` column layout.
+_EPISODE_METADATA_FORMATS = {"raw"}
+
+#: Episode metadata keys reserved for camera calibration.  Keeping these out of
+#: ``episode_metadata`` prevents duplicate ``camera_intrinsics/*`` columns.
+_CALIBRATION_KEY_PREFIXES = ("camera_intrinsics/", "camera_extrinsics/")
 
 #: Columns LeRobot owns in ``meta/episodes/*.parquet``.  Writing them from a
 #: config would corrupt the episode bookkeeping.
@@ -91,6 +94,11 @@ def _episode_metadata_section(value: Any) -> dict[str, dict[str, Any]]:
             raise PipelineConfigError(
                 f"episode_metadata key {key!r} is reserved by LeRobot"
             )
+        if key.startswith(_CALIBRATION_KEY_PREFIXES):
+            raise PipelineConfigError(
+                f"episode_metadata key {key!r} is not allowed; write camera "
+                "calibration through the 'calibration' section"
+            )
         if not isinstance(spec, dict):
             raise PipelineConfigError(f"episode_metadata.{key} must be a mapping")
         unknown = set(spec) - allowed
@@ -110,15 +118,6 @@ def _episode_metadata_section(value: Any) -> dict[str, dict[str, Any]]:
             raise PipelineConfigError(
                 f"episode_metadata.{key}.format must be one of "
                 f"{sorted(_EPISODE_METADATA_FORMATS)}"
-            )
-        literal = spec.get("value")
-        if (
-            literal is not None
-            and fmt in {"intrinsics", "extrinsics"}
-            and not isinstance(literal, (list, tuple))
-        ):
-            raise PipelineConfigError(
-                f"episode_metadata.{key}.value must be a sequence for format {fmt!r}"
             )
     return {str(key): dict(spec) for key, spec in section.items()}
 

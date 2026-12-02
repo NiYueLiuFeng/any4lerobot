@@ -236,14 +236,17 @@ writer:
   use_videos: true
   vcodec: h264
 
-# Per-episode columns appended to meta/episodes/chunk-000/file-000.parquet
-# after LeRobot finalizes the dataset.  The layout mirrors EgoDemo:
-#   camera_intrinsics/<camera> = [fx, fy, cx, cy, 0, 0, 0, 0]
-# `source` is resolved against the first frame's reader attrs; EgoVerse stores
-# a 3x4 K under attrs.intrinsics.<camera>, which is reduced to that 8-vector.
-# An entry whose source is missing is skipped, so this sample (no calibration)
-# writes no such column; add `value: [fx, fy, cx, cy]` to supply a literal.
-episode_metadata:
-  camera_intrinsics/front:
-    source: attrs.intrinsics.front
-    format: intrinsics
+# Standard per-episode camera calibration written to the episodes parquet
+# `calibration` column (JSON string) and `calibration_version` (int32).
+# `source` is resolved against the reader metadata; EgoVerse stores a 3x4
+# [K | 0] under intrinsics.<camera>.  Missing entries are omitted rather than
+# zero-filled, so an episode without calibration simply has no camera object.
+calibration:
+  type: mapped
+  source:
+    type: reader_metadata
+  cameras:
+    observation.images.front:
+      intrinsics:
+      - source: intrinsics.front
+        representation: k34_zero_column
