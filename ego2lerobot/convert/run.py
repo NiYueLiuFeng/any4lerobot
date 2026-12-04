@@ -58,6 +58,7 @@ _READER_INCLUDES: dict[str, tuple[str, ...]] = {
     "h5": ("**/*.h5", "**/*.hdf5", "**/*.hdf"),
     "mcap": ("**/*.mcap",),
     "ego_egoverse": ("**/zarr.json",),
+    "ego_humanego": ("**/*.mcap",),
 }
 
 # Extra imports every Ray node must provide before a run starts.
@@ -65,6 +66,8 @@ _READER_PREFLIGHT_IMPORTS: dict[str, tuple[str, ...]] = {
     "h5": ("h5py",),
     # Decoding is lazy, but every node needs these when a task starts.
     "ego_egoverse": ("zarr", "PIL"),
+    # MCAP + protobuf, PyAV H.264 decoding and zstd depth sidecars.
+    "ego_humanego": ("mcap", "mcap_protobuf", "av", "zstandard"),
 }
 
 
@@ -465,6 +468,12 @@ def aggregate(
     from ego2lerobot.calibration import validate_aggregation_calibration
 
     validate_aggregation_calibration(roots, staging, required=bool(pipeline.calibration))
+
+    # LeRobot's aggregation copies only data/videos/meta; merge the optional
+    # depth/ and imu/ sidecars explicitly.
+    from ego2lerobot.auxiliary import aggregate_auxiliary
+
+    aggregate_auxiliary(roots, staging)
 
     (staging / SUCCESS_MARKER).write_text(
         json.dumps(

@@ -37,6 +37,90 @@ _EPISODES_GLOB = "meta/episodes/*/*.parquet"
 _CONFIG_CACHE: dict[str, tuple[float, PipelineConfig]] = {}
 
 
+#: Codecs that accept libx264/libx265 preset names.
+_PRESET_CODECS = ("h264", "hevc")
+_X264_PRESETS = (
+    "ultrafast", "superfast", "veryfast", "faster", "fast",
+    "medium", "slow", "slower", "veryslow", "placebo",
+)
+
+
+#: Config option name -> ``StreamingVideoEncoder`` attribute.
+_ENCODER_ATTRIBUTES = {"crf": "crf", "preset": "preset", "gop": "g"}
+
+
+def _apply_encoder_options(dataset: Any, pipeline: PipelineConfig) -> None:
+    """Tune the streaming video encoder (``writer.crf``/``preset``/``gop``).
+
+    ``LeRobotDataset.create`` does not expose these options in every LeRobot
+    release, but the streaming encoder keeps them as attributes that are read
+    when the first frame starts the per-camera encoder threads.  Setting them
+    here is therefore both version-tolerant and race-free: no frame has been
+    submitted yet.
+    """
+
+    options = pipeline.encoder_options()
+    if not options:
+        return
+
+    writer = getattr(dataset, "writer", None)
+    encoder = getattr(writer, "_streaming_encoder", None) if writer is not None else None
+    if encoder is None:
+        raise ValueError(
+            "writer.crf / writer.preset / writer.gop require streaming_encoding: "
+            "true and at least one video feature"
+        )
+
+    preset = options.get("preset")
+    if preset is not None:
+        _enable_preset_passthrough(str(encoder.vcodec), preset)
+    for key, value in options.items():
+        attribute = _ENCODER_ATTRIBUTES[key]
+        if not hasattr(encoder, attribute):
+            raise ValueError(
+                f"installed LeRobot does not expose the video encoder option {key!r}"
+            )
+        setattr(encoder, attribute, value)
+
+
+def _enable_preset_passthrough(vcodec: str, preset: str) -> None:
+    """Make the installed LeRobot forward ``preset`` to software encoders.
+
+    Some LeRobot releases only pass ``preset`` to libsvtav1 and silently drop
+    it for libx264/libx265, so ``writer.preset`` would have no effect.  When
+    that is the case, wrap ``_get_codec_options`` (called by the per-camera
+    encoder thread) to add the option.  A release that already forwards
+    presets is left untouched.
+    """
+
+    from lerobot.datasets import video_utils
+
+    original = video_utils._get_codec_options
+    if getattr(original, "_ego2lerobot_preset_passthrough", False):
+        return
+    if "preset" in original(vcodec, None, None, preset):
+        return
+    if vcodec not in _PRESET_CODECS:
+        raise ValueError(
+            f"writer.preset is not supported for vcodec {vcodec!r}; "
+            f"use one of {_PRESET_CODECS} or drop writer.preset"
+        )
+    if preset not in _X264_PRESETS:
+        raise ValueError(
+            f"writer.preset {preset!r} is not a libx264/libx265 preset; "
+            f"choose one of {list(_X264_PRESETS)}"
+        )
+
+    def _patched(vcodec, g=2, crf=30, preset=None):
+        options = original(vcodec, g, crf, preset)
+        if preset is not None and "preset" not in options:
+            options["preset"] = str(preset)
+        return options
+
+    _patched._ego2lerobot_preset_passthrough = True  # type: ignore[attr-defined]
+    video_utils._get_codec_options = _patched
+
+
 def load_pipeline_config(path: str | Path) -> PipelineConfig:
     """Load and cache a config in the worker process.
 
@@ -125,6 +209,8 @@ def process_task(
             robot_type=pipeline.mapping.robot_type,
             **pipeline.writer_kwargs(),
         )
+        # Must run before the first add_frame starts the encoder threads.
+        _apply_encoder_options(dataset, pipeline)
 
         from collections import deque
 
@@ -148,12 +234,22 @@ def process_task(
         # the reader attrs, which are identical for every frame of an episode.
         first_attrs: dict[str, Any] = {}
 
-        for record in tqdm(pipeline.reader.iter_frames(task.input_path)):
-            if not first_attrs and isinstance(record.get("attrs"), dict):
-                first_attrs = record["attrs"]
-            window.append(record)
-            while len(window) > lookahead:
-                emit(window.popleft(), tuple(window))
+        iterator = pipeline.reader.iter_frames(task.input_path)
+        progress = tqdm()
+        try:
+            while True:
+                try:
+                    record = next(iterator)
+                except StopIteration:
+                    break
+                progress.update(1)
+                if not first_attrs and isinstance(record.get("attrs"), dict):
+                    first_attrs = record["attrs"]
+                window.append(record)
+                while len(window) > lookahead:
+                    emit(window.popleft(), tuple(window))
+        finally:
+            progress.close()
 
         # The tail has no future records; lookahead features clamp to the last.
         while window:
@@ -164,6 +260,12 @@ def process_task(
 
         dataset.save_episode()
         dataset.finalize()
+
+        # Optional non-LeRobot sidecars (HumanEgo depth/IMU).  This runs while
+        # the dataset is still staged, so a failure rejects the episode.
+        write_auxiliary = getattr(pipeline.reader, "write_auxiliary", None)
+        if callable(write_auxiliary):
+            write_auxiliary(task.input_path, staging)
 
         # LeRobot's episode writer has no hook for extra columns, and its
         # from_pydict flush can only produce variable-size lists.  Rewrite the

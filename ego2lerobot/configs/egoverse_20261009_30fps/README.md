@@ -83,7 +83,7 @@ python -m ego2lerobot convert \
 
 ## 相机标定
 
-当前配置使用 `calibration.type: ego_egoverse`，并明确列出 source、各输出相机的 physical_camera、内参路径和外参的参考系/方向/单位。其适配器复用通用 mapped 标准化，仅增加 EgoVerse 源字段完整性检查；运行时不再使用本体名或矩阵指纹白名单。EVA 的 left/right 明确配置为前相机到左右基座，YAM 配置为前相机到 left_base，指纹检查仅保留在发布审计工具。标准 K、R、t 等按 episode 写入 Parquet 的 calibration 字符串列和 calibration_version 整数列，字段格式沿用版本 1。聚合逐集检查重编号与标定；恢复检查内容及相机尺寸。缺失项省略、不补造矩阵；旧产物无有效标定列时需重建。通用配置与扩展接口见 [标定说明](../../README_ego.md#episode-相机标定)。
+当前配置使用 `calibration.type: ego_egoverse`，并明确列出 source、各输出相机的 physical_camera、内参路径和外参的参考系/方向/单位。其适配器复用通用 mapped 标准化，仅增加 EgoVerse 源字段完整性检查；运行时不再使用本体名或矩阵指纹白名单。EVA 的 left/right 明确配置为前相机到左右基座，YAM 配置为前相机到 left_base，指纹检查仅保留在发布审计工具。标准 K、R、t 等按 episode 写入 Parquet 的 calibration 字符串列和 calibration_version 整数列，字段格式为版本 2（4 值内参 + 独立畸变字段）。聚合逐集检查重编号与标定；恢复检查内容及相机尺寸。缺失项省略、不补造矩阵；旧产物无有效标定列时需重建。通用配置与扩展接口见 [标定说明](../../README_ego.md#episode-相机标定)。
 
 ## 验证
 

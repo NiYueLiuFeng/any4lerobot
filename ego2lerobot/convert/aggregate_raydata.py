@@ -177,6 +177,10 @@ def aggregate_with_ray_data(
 
     validate_aggregation_calibration(roots, staging, required=bool(pipeline.calibration))
 
+    from ego2lerobot.auxiliary import aggregate_auxiliary
+
+    aggregate_auxiliary(roots, staging)
+
     marker = staging / SUCCESS_MARKER
     marker.write_text(
         json.dumps(

@@ -233,7 +233,7 @@ class PipelineConfig:
                 "MP4 (LeRobot v3), or change them to dtype 'image' for PNG frames"
             )
 
-        return cls(
+        pipeline = cls(
             mapping=mapping,
             reader=reader,
             repo_id=repo_id.strip(),
@@ -244,6 +244,11 @@ class PipelineConfig:
             episode_metadata=episode_metadata,
             source_path=source_path,
         )
+        # Validate the writer section at load time rather than on the first
+        # task, where a typo would only surface after discovery/queueing.
+        pipeline.writer_kwargs()
+        pipeline.encoder_options()
+        return pipeline
 
     # ------------------------------------------------------------------- use
 
@@ -262,6 +267,11 @@ class PipelineConfig:
             self.output_root.name + "_aggregated"
         )
 
+    #: Writer keys that tune the video encoder rather than being forwarded to
+    #: ``LeRobotDataset.create``.  The worker applies them to the streaming
+    #: encoder after the dataset is created.
+    ENCODER_KEYS = ("crf", "preset", "gop")
+
     def writer_kwargs(self) -> dict[str, Any]:
         """Keyword arguments forwarded to ``LeRobotDataset.create``."""
 
@@ -277,11 +287,55 @@ class PipelineConfig:
             "streaming_encoding",
             "encoder_queue_maxsize",
             "encoder_threads",
-        }
+        } | set(self.ENCODER_KEYS)
         unknown = set(self.writer) - allowed
         if unknown:
             raise PipelineConfigError(f"unknown writer keys: {sorted(unknown)}")
-        return dict(self.writer)
+        return {
+            key: value
+            for key, value in self.writer.items()
+            if key not in self.ENCODER_KEYS
+        }
+
+    def encoder_options(self) -> dict[str, Any]:
+        """Video-encoder tuning (``crf``/``preset``/``gop``) applied after create.
+
+        LeRobot's ``LeRobotDataset.create`` does not expose these options in
+        every release, so they travel separately.  ``crf`` is a integer quality
+        level (lower is better/larger); ``preset`` is the codec's speed/quality
+        preset name (``ultrafast`` .. ``placebo`` for libx264/libx265);
+        ``gop`` is the keyframe interval in frames (LeRobot defaults to 2,
+        which makes every other frame a keyframe and inflates the file).
+        """
+
+        options = {
+            key: self.writer[key] for key in self.ENCODER_KEYS if key in self.writer
+        }
+        if "crf" in options:
+            value = options["crf"]
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 63:
+                raise PipelineConfigError(
+                    f"writer.crf must be an integer in [0, 63], got {value!r}"
+                )
+        if "preset" in options:
+            value = options["preset"]
+            if not isinstance(value, str) or not value:
+                raise PipelineConfigError(
+                    f"writer.preset must be a non-empty string, got {value!r}"
+                )
+            options["preset"] = value.strip().lower()
+        if "gop" in options:
+            value = options["gop"]
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 1000:
+                raise PipelineConfigError(
+                    f"writer.gop must be an integer in [1, 1000], got {value!r}"
+                )
+        if options and not self.writer.get("streaming_encoding", False):
+            raise PipelineConfigError(
+                "writer.crf/writer.preset/writer.gop require "
+                "writer.streaming_encoding: true"
+            )
+        return options
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -293,6 +347,7 @@ class PipelineConfig:
             "features": sorted(self.mapping.features),
             "reader": self.reader.describe(),
             "writer": self.writer_kwargs(),
+            "encoder": self.encoder_options(),
             "calibration": dict(self.calibration),
             "episode_metadata": sorted(self.episode_metadata),
             "aggregate": {

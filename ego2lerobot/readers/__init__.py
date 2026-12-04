@@ -12,6 +12,7 @@ from typing import Any, Mapping
 
 from .base import ArraySpec, EpisodeReader, ReaderStats
 from .ego_egoverse import EgoEgoverseReader
+from .ego_humanego import EgoHumanEgoReader
 from .h5 import H5Reader
 from .mcap import McapReader
 
@@ -20,6 +21,7 @@ _READERS = {
     "hdf5": H5Reader,
     "mcap": McapReader,
     "ego_egoverse": EgoEgoverseReader,
+    "ego_humanego": EgoHumanEgoReader,
 }
 
 
@@ -32,7 +34,9 @@ def make_reader(config: Mapping[str, Any] | None) -> EpisodeReader:
         raise ValueError("reader section must be a mapping")
     kind = str(config.get("type") or "").lower()
     if not kind:
-        raise ValueError("reader.type is required (h5, mcap or ego_egoverse)")
+        raise ValueError(
+            "reader.type is required (h5, mcap, ego_egoverse or ego_humanego)"
+        )
     try:
         factory = _READERS[kind]
     except KeyError as exc:
@@ -45,6 +49,7 @@ def make_reader(config: Mapping[str, Any] | None) -> EpisodeReader:
 __all__ = [
     "ArraySpec",
     "EgoEgoverseReader",
+    "EgoHumanEgoReader",
     "EpisodeReader",
     "H5Reader",
     "McapReader",
