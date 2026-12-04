@@ -16,6 +16,7 @@ import os
 import socket
 import time
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -35,6 +36,101 @@ from ego2lerobot.mapping.config import resolve_path
 _EPISODES_GLOB = "meta/episodes/*/*.parquet"
 
 _CONFIG_CACHE: dict[str, tuple[float, PipelineConfig]] = {}
+
+
+#: Codecs that accept libx264/libx265 preset names.
+_PRESET_CODECS = ("h264", "hevc")
+_X264_PRESETS = (
+    "ultrafast", "superfast", "veryfast", "faster", "fast",
+    "medium", "slow", "slower", "veryslow", "placebo",
+)
+
+
+@contextmanager
+def _timed(stages: dict[str, float], name: str):
+    """Accumulate wall time of a conversion stage into ``stages``."""
+
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        stages[name] = stages.get(name, 0.0) + (time.perf_counter() - started)
+
+
+#: Config option name -> ``StreamingVideoEncoder`` attribute.
+_ENCODER_ATTRIBUTES = {"crf": "crf", "preset": "preset", "gop": "g"}
+
+
+def _apply_encoder_options(dataset: Any, pipeline: PipelineConfig) -> None:
+    """Tune the streaming video encoder (``writer.crf``/``preset``/``gop``).
+
+    ``LeRobotDataset.create`` does not expose these options in every LeRobot
+    release, but the streaming encoder keeps them as attributes that are read
+    when the first frame starts the per-camera encoder threads.  Setting them
+    here is therefore both version-tolerant and race-free: no frame has been
+    submitted yet.
+    """
+
+    options = pipeline.encoder_options()
+    if not options:
+        return
+
+    writer = getattr(dataset, "writer", None)
+    encoder = getattr(writer, "_streaming_encoder", None) if writer is not None else None
+    if encoder is None:
+        raise ValueError(
+            "writer.crf / writer.preset / writer.gop require streaming_encoding: "
+            "true and at least one video feature"
+        )
+
+    preset = options.get("preset")
+    if preset is not None:
+        _enable_preset_passthrough(str(encoder.vcodec), preset)
+    for key, value in options.items():
+        attribute = _ENCODER_ATTRIBUTES[key]
+        if not hasattr(encoder, attribute):
+            raise ValueError(
+                f"installed LeRobot does not expose the video encoder option {key!r}"
+            )
+        setattr(encoder, attribute, value)
+
+
+def _enable_preset_passthrough(vcodec: str, preset: str) -> None:
+    """Make the installed LeRobot forward ``preset`` to software encoders.
+
+    Some LeRobot releases only pass ``preset`` to libsvtav1 and silently drop
+    it for libx264/libx265, so ``writer.preset`` would have no effect.  When
+    that is the case, wrap ``_get_codec_options`` (called by the per-camera
+    encoder thread) to add the option.  A release that already forwards
+    presets is left untouched.
+    """
+
+    from lerobot.datasets import video_utils
+
+    original = video_utils._get_codec_options
+    if getattr(original, "_ego2lerobot_preset_passthrough", False):
+        return
+    if "preset" in original(vcodec, None, None, preset):
+        return
+    if vcodec not in _PRESET_CODECS:
+        raise ValueError(
+            f"writer.preset is not supported for vcodec {vcodec!r}; "
+            f"use one of {_PRESET_CODECS} or drop writer.preset"
+        )
+    if preset not in _X264_PRESETS:
+        raise ValueError(
+            f"writer.preset {preset!r} is not a libx264/libx265 preset; "
+            f"choose one of {list(_X264_PRESETS)}"
+        )
+
+    def _patched(vcodec, g=2, crf=30, preset=None):
+        options = original(vcodec, g, crf, preset)
+        if preset is not None and "preset" not in options:
+            options["preset"] = str(preset)
+        return options
+
+    _patched._ego2lerobot_preset_passthrough = True  # type: ignore[attr-defined]
+    video_utils._get_codec_options = _patched
 
 
 def load_pipeline_config(path: str | Path) -> PipelineConfig:
@@ -97,19 +193,27 @@ def process_task(
             host=host,
         )
 
-    prepare_output(task)
+    timings: dict[str, float] = {}
+    with _timed(timings, "prepare_output_s"):
+        prepare_output(task)
     dataset = None
     frames = 0
     try:
-        pipeline.reader.validate(task.input_path)
-        source_attrs = pipeline.reader.read_episode_metadata(task.input_path)
-        if not isinstance(source_attrs, Mapping):
-            raise ValueError('reader episode metadata must be a mapping')
-        source_attrs = dict(source_attrs)
+        with _timed(timings, "validate_s"):
+            pipeline.reader.validate(task.input_path)
+        with _timed(timings, "metadata_s"):
+            source_attrs = pipeline.reader.read_episode_metadata(task.input_path)
+            if not isinstance(source_attrs, Mapping):
+                raise ValueError('reader episode metadata must be a mapping')
+            source_attrs = dict(source_attrs)
         from ego2lerobot.calibration import resolve_episode_calibration
-        calibration = resolve_episode_calibration(pipeline, task.input_path, source_attrs)
+        with _timed(timings, "calibration_resolve_s"):
+            calibration = resolve_episode_calibration(pipeline, task.input_path, source_attrs)
 
-        from lerobot.datasets.lerobot_dataset import LeRobotDataset
+        # The first LeRobot import loads torch/datasets and takes seconds; keep
+        # it out of the per-frame stages but account for it separately.
+        with _timed(timings, "import_lerobot_s"):
+            from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
         # <output>.partial normally; <output> itself on file systems where
         # rename(2) is rejected and the atomic swap is impossible.
@@ -117,14 +221,17 @@ def process_task(
         # LeRobotDataset.create() requires a non-existing root and creates it
         # itself, so do not pre-create the staging directory here.
 
-        dataset = LeRobotDataset.create(
-            repo_id=pipeline.repo_id,
-            fps=pipeline.fps,
-            features=pipeline.mapping.lerobot_features(),
-            root=staging,
-            robot_type=pipeline.mapping.robot_type,
-            **pipeline.writer_kwargs(),
-        )
+        with _timed(timings, "dataset_create_s"):
+            dataset = LeRobotDataset.create(
+                repo_id=pipeline.repo_id,
+                fps=pipeline.fps,
+                features=pipeline.mapping.lerobot_features(),
+                root=staging,
+                robot_type=pipeline.mapping.robot_type,
+                **pipeline.writer_kwargs(),
+            )
+            # Must run before the first add_frame starts the encoder threads.
+            _apply_encoder_options(dataset, pipeline)
 
         from collections import deque
 
@@ -137,23 +244,41 @@ def process_task(
 
         def emit(record: dict[str, Any], future: tuple[dict[str, Any], ...]) -> None:
             nonlocal frames
-            frame = pipeline.mapping.resolve(record, future=future)
+            with _timed(timings, "mapping_s"):
+                frame = pipeline.mapping.resolve(record, future=future)
             task_text = frame.get("task")
             if not isinstance(task_text, str) or not task_text:
                 raise ValueError("mapping produced an empty 'task' value")
-            dataset.add_frame(frame)
+            with _timed(timings, "add_frame_s"):
+                dataset.add_frame(frame)
             frames += 1
 
         # Episode-level values (camera calibration, operator ids, ...) live on
         # the reader attrs, which are identical for every frame of an episode.
         first_attrs: dict[str, Any] = {}
 
-        for record in tqdm(pipeline.reader.iter_frames(task.input_path)):
-            if not first_attrs and isinstance(record.get("attrs"), dict):
-                first_attrs = record["attrs"]
-            window.append(record)
-            while len(window) > lookahead:
-                emit(window.popleft(), tuple(window))
+        # Pull records explicitly so time spent decoding inside the reader
+        # (``read_frames_s``) is separated from mapping and writing.
+        iterator = pipeline.reader.iter_frames(task.input_path)
+        progress = tqdm()
+        try:
+            while True:
+                read_started = time.perf_counter()
+                try:
+                    record = next(iterator)
+                except StopIteration:
+                    break
+                timings["read_frames_s"] = timings.get("read_frames_s", 0.0) + (
+                    time.perf_counter() - read_started
+                )
+                progress.update(1)
+                if not first_attrs and isinstance(record.get("attrs"), dict):
+                    first_attrs = record["attrs"]
+                window.append(record)
+                while len(window) > lookahead:
+                    emit(window.popleft(), tuple(window))
+        finally:
+            progress.close()
 
         # The tail has no future records; lookahead features clamp to the last.
         while window:
@@ -162,24 +287,41 @@ def process_task(
         if frames == 0:
             raise ValueError(f"no frames decoded from {task.input_path}")
 
-        dataset.save_episode()
-        dataset.finalize()
+        with _timed(timings, "save_episode_s"):
+            dataset.save_episode()
+        with _timed(timings, "finalize_s"):
+            dataset.finalize()
+
+        # Optional non-LeRobot sidecars (HumanEgo depth/IMU).  This runs while
+        # the dataset is still staged, so a failure rejects the episode.
+        write_auxiliary = getattr(pipeline.reader, "write_auxiliary", None)
+        if callable(write_auxiliary):
+            with _timed(timings, "auxiliary_s"):
+                write_auxiliary(task.input_path, staging)
 
         # LeRobot's episode writer has no hook for extra columns, and its
         # from_pydict flush can only produce variable-size lists.  Rewrite the
         # episodes parquet here, while it is still in staging, so extra raw
         # per-episode metadata columns survive finalize().
-        _write_episode_metadata(
-            staging, _episode_metadata_values(pipeline, first_attrs)
-        )
+        with _timed(timings, "episode_metadata_s"):
+            _write_episode_metadata(
+                staging, _episode_metadata_values(pipeline, first_attrs)
+            )
 
         if calibration is not None:
             from ego2lerobot.calibration import write_calibration_records
-            write_calibration_records(staging, {0: calibration})
-        _write_conversion_meta(task, pipeline, staging, frames, source_attrs=source_attrs)
+            with _timed(timings, "calibration_write_s"):
+                write_calibration_records(staging, {0: calibration})
+        with _timed(timings, "conversion_meta_s"):
+            _write_conversion_meta(task, pipeline, staging, frames, source_attrs=source_attrs)
 
         # Atomic commit: <output>.partial -> <output>, then write _SUCCESS.
-        commit_output(task)
+        with _timed(timings, "commit_s"):
+            commit_output(task)
+
+        # Written after the commit so ``commit_s`` is included; the dataset is
+        # at ``output_path`` now, not in staging.
+        _write_timing(Path(task.output_path), task, pipeline, frames, timings, started)
 
         elapsed = round(time.perf_counter() - started, 3)
         write_task_log(log_dir, task, "ok", frames=frames, episodes=1)
@@ -308,6 +450,42 @@ def _write_episode_metadata(staging: Path, entries: list[tuple[str, Any]]) -> No
         tmp = path.with_name(path.name + ".tmp")
         pq.write_table(rewritten, tmp, compression="snappy", use_dictionary=True)
         tmp.replace(path)
+
+
+def _write_timing(
+    directory: Path,
+    task: ConversionTask,
+    pipeline: PipelineConfig,
+    frames: int,
+    timings: dict[str, float],
+    started: float,
+) -> None:
+    """Write per-stage wall times next to ``_conversion.json``.
+
+    The stage split is coarse but stable: reader decode, mapping, frame
+    submission, encoder drain (``save_episode``/``finalize``), auxiliary
+    sidecars and metadata/calibration writes.  Concurrency pushes CPU-bound
+    stages up, so compare runs at the same worker count.
+    """
+
+    total = time.perf_counter() - started
+    stages = {name: round(value, 4) for name, value in sorted(timings.items())}
+    payload = {
+        "task_id": task.task_id,
+        "input_path": str(task.input_path),
+        "frames": frames,
+        "fps": pipeline.fps,
+        "stages_s": stages,
+        "accounted_s": round(sum(timings.values()), 4),
+        "total_s": round(total, 4),
+        "unaccounted_s": round(max(total - sum(timings.values()), 0.0), 4),
+        "frames_per_s": round(frames / total, 3) if total > 0 else None,
+        "host": socket.gethostname(),
+    }
+    (directory / "_timing.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
 def _write_conversion_meta(

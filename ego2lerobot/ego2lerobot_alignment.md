@@ -42,9 +42,9 @@
 |---|---|---|
 | `episode_index` | 沿用 LeRobot 的整数类型 | 该数据集中的 episode 编号，聚合时重编号 |
 | `calibration` | string | 标准相机标定对象的 JSON 字符串；缺少全部标定时为字符串 `"{}"` |
-| `calibration_version` | int32 | 当前标定结构版本，值为 1 |
+| `calibration_version` | int32 | 当前标定结构版本，值为 2 |
 
-内参统一为 9 个值 `[fx, fy, cx, cy, k1, k2, p1, p2, k3]`，同级 `name` 给出每个值的名称；缺失畸变时 `k1..k3, p1, p2` 为 0。可选畸变仅支持 `opencv_brown_conrady`（5 项），其它模型无法放入该布局会被拒绝。K/R/t 数值有限，R 必须为合法旋转，外参统一为相机→明确参考系、平移单位米。当前仅支持集内固定标定；图像几何变换未同步支持时直接报错。
+内参固定为 4 个值 `[fx, fy, cx, cy]`（`camera_intrinsics_name` 为 `["fx","fy","cx","cy"]`），畸变单独存放：`camera_distortion` + `camera_distortion_name` + `camera_distortion_type`。`camera_distortion_type` 支持 `brown_conrady`（系数 `["k1","k2","p1","p2","k3"]`，5 项）和 `double_sphere`（系数 `["xi","alpha"]`，2 项）；读取时接受 `brown_corady`、`opencv_brown_conrady` 别名。缺失畸变时写 5 项零畸变、`camera_distortion_type="brown_conrady"`。K/R/t 数值有限，R 必须为合法旋转，外参统一为相机→明确参考系、平移单位米。当前仅支持集内固定标定；图像几何变换未同步支持时直接报错。
 
 下面是 `json.loads(row["calibration"])` 后的内容示例，并不是独立 JSON 文件。数值仅示意，实际来自每集。
 
@@ -55,24 +55,29 @@
       615.0,
       615.0,
       320.0,
-      240.0,
-      0.0,
-      0.0,
-      0.0,
-      0.0,
-      0.0
+      240.0
     ],
-    "name": [
+    "camera_intrinsics_name": [
       "fx",
       "fy",
       "cx",
-      "cy",
+      "cy"
+    ],
+    "camera_distortion": [
+      -0.1,
+      0.05,
+      0.001,
+      -0.002,
+      0.0
+    ],
+    "camera_distortion_name": [
       "k1",
       "k2",
       "p1",
       "p2",
       "k3"
     ],
+    "camera_distortion_type": "brown_conrady",
     "image_width": 640,
     "image_height": 480,
     "camera_extrinsics": [
@@ -111,8 +116,10 @@
 | JSON 内部字段 | 含义 |
 |---|---|
 | `observation.images.<相机名>` | 与图像 feature 对应的标准相机名称 |
-| `camera_intrinsics` | 9 个值 `[fx, fy, cx, cy, k1, k2, p1, p2, k3]`；由源 `[K｜0]` 校验后取左侧 3×3 的 fx/fy/cx/cy，畸变缺失补 0 |
-| `name` | 与 `camera_intrinsics` 等长的名称列表 |
+| `camera_intrinsics` | 4 个值 `[fx, fy, cx, cy]`；由源 `[K｜0]` 校验后取左侧 3×3 的 fx/fy/cx/cy |
+| `camera_intrinsics_name` | 固定为 `["fx", "fy", "cx", "cy"]` |
+| `camera_distortion` / `camera_distortion_name` | 畸变系数及其名称；`brown_conrady` 为 5 项 `k1,k2,p1,p2,k3`，`double_sphere` 为 2 项 `xi,alpha` |
+| `camera_distortion_type` | `brown_conrady` 或 `double_sphere` |
 | `image_width` / `image_height` | 源图像尺寸，与相机 feature 的 H/W 一致 |
 | `camera_extrinsics` | 外参列表 |
 | `camera_extrinsics[].reference_frame` | 外参使用的参考坐标系 |
@@ -145,7 +152,7 @@ for row in meta.episodes:
 
 配置启用后，writer 在 `dataset.finalize()` 关闭句柄后、_SUCCESS 提交前，通过 PyArrow 将 JSON 字符串和版本列写入 episode Parquet，保留原有列、schema 元数据和 row group 边界。
 
-同一批输出的每个 episode 都写两列，无标定的行使用 `calibration="{}"`、`calibration_version=1`，避免空值类型推断差异。
+同一批输出的每个 episode 都写两列，无标定的行使用 `calibration="{}"`、`calibration_version=2`，避免空值类型推断差异。
 
 聚合沿用原有 episode 行合并及重编号：顺序和 Ray Data 后端均保留标定列。项目额外逐行比较聚合结果与输入，检查版本、总集数、episode_index 和标定内容；支持已聚合的多集数据再次聚合。
 

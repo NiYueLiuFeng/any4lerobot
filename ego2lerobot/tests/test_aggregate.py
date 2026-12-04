@@ -82,8 +82,11 @@ class AggregateTest(unittest.TestCase):
                 dataset.finalize()
                 write_calibration_records(source, {0: {
                     "observation.images.front": {
-                        "camera_intrinsics": [100 + episode, 100 + episode, 2, 2, 0, 0, 0, 0, 0],
-                        "name": ["fx", "fy", "cx", "cy", "k1", "k2", "p1", "p2", "k3"],
+                        "camera_intrinsics": [100 + episode, 100 + episode, 2, 2],
+                        "camera_intrinsics_name": ["fx", "fy", "cx", "cy"],
+                        "camera_distortion": [0, 0, 0, 0, 0],
+                        "camera_distortion_name": ["k1", "k2", "p1", "p2", "k3"],
+                        "camera_distortion_type": "brown_conrady",
                         "image_width": 4, "image_height": 4,
                     }
                 }})

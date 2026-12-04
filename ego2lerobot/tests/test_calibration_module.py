@@ -76,8 +76,11 @@ class CalibrationModuleTest(unittest.TestCase):
         data={'K34':np.c_[np.asarray(K),np.zeros(3)].tolist(),
               'lens':{'fx':100,'fy':100,'cx':2,'cy':2,'width':4,'height':4}}
         result=adapter.resolve(context(data)).to_dict()[CAMERA]
-        self.assertEqual(result['camera_intrinsics'],[100,100,2,2,0,0,0,0,0])
-        self.assertEqual(result['name'],['fx','fy','cx','cy','k1','k2','p1','p2','k3'])
+        self.assertEqual(result['camera_intrinsics'],[100,100,2,2])
+        self.assertEqual(result['camera_intrinsics_name'],['fx','fy','cx','cy'])
+        self.assertEqual(result['camera_distortion'],[0,0,0,0,0])
+        self.assertEqual(result['camera_distortion_name'],['k1','k2','p1','p2','k3'])
+        self.assertEqual(result['camera_distortion_type'],'brown_conrady')
         self.assertEqual((result['image_width'],result['image_height']),(4,4))
         self.assertNotIn('camera_extrinsics',result)
         for field, replacement, message in [('K34',[[100,0,2,1],[0,100,2,0],[0,0,1,0]],'fourth column'),
@@ -103,14 +106,28 @@ class CalibrationModuleTest(unittest.TestCase):
         raw=config();raw['cameras'][CAMERA]['distortion']={'source':'D','model':'opencv_brown_conrady','required':True}
         adapter=make_calibration(raw)
         data={'K':K,'D':[.1,.2,.3,.4,.5]}
-        result=adapter.resolve(context(data)).to_dict()
-        self.assertEqual(result[CAMERA]['camera_intrinsics'],[100,100,2,2,.1,.2,.3,.4,.5])
+        result=adapter.resolve(context(data)).to_dict()[CAMERA]
+        self.assertEqual(result['camera_intrinsics'],[100,100,2,2])
+        self.assertEqual(result['camera_distortion'],[.1,.2,.3,.4,.5])
+        self.assertEqual(result['camera_distortion_name'],['k1','k2','p1','p2','k3'])
+        self.assertEqual(result['camera_distortion_type'],'brown_conrady')
         for value in ([1,2], [0,0,0,0,float('nan')]):
             with self.assertRaises(ValueError):adapter.resolve(context({**data,'D':value}))
         with self.assertRaisesRegex(ValueError,'missing required'):adapter.resolve(context({'K':K}))
+        raw=config();raw['cameras'][CAMERA]['distortion']={'source':'D','model':'brown_corady'}
+        out=make_calibration(raw).resolve(context({'K':K,'D':[.1,.2,.3,.4,.5]})).to_dict()[CAMERA]
+        self.assertEqual(out['camera_distortion_type'],'brown_conrady')
+        raw=config();raw['cameras'][CAMERA]['distortion']={'source':'D','model':'double_sphere'}
+        adapter=make_calibration(raw)
+        out=adapter.resolve(context({'K':K,'D':[-.2,.7]})).to_dict()[CAMERA]
+        self.assertEqual(out['camera_distortion'],[-.2,.7])
+        self.assertEqual(out['camera_distortion_name'],['xi','alpha'])
+        self.assertEqual(out['camera_distortion_type'],'double_sphere')
+        with self.assertRaisesRegex(ValueError,'coefficient count'):
+            adapter.resolve(context({'K':K,'D':[.1,.2,.3,.4,.5]}))
         raw=config();raw['cameras'][CAMERA]['distortion']={'source':'D','model':'fisheye_equidistant'}
-        with self.assertRaisesRegex(ValueError,'opencv_brown_conrady'):
-            make_calibration(raw).resolve(context({'K':K,'D':[.1,.2,.3,.4]}))
+        with self.assertRaisesRegex(ValueError,'unsupported distortion model'):
+            make_calibration(raw)
         raw=config();raw['cameras'][CAMERA]['intrinsics']['required']=True
         with self.assertRaisesRegex(ValueError,'missing required'):make_calibration(raw).resolve(context({}))
         with self.assertRaises(ValueError):make_calibration(config()).resolve(context({'K':K,'T':np.zeros((4,4)).tolist()}))
@@ -125,7 +142,9 @@ class CalibrationModuleTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'metadata object'):make_calibration(raw).resolve(context({},root/'input.h5'))
         raw=config();raw['cameras'][CAMERA]['intrinsics']['source']='camera.K'
         result=make_calibration(raw).resolve(context({'camera.K':K})).to_dict()
-        self.assertEqual(result[CAMERA]['camera_intrinsics'],[100,100,2,2,0,0,0,0,0])
+        self.assertEqual(result[CAMERA]['camera_intrinsics'],[100,100,2,2])
+        self.assertEqual(result[CAMERA]['camera_distortion'],[0,0,0,0,0])
+        self.assertEqual(result[CAMERA]['camera_distortion_type'],'brown_conrady')
 
     def test_geometry_and_unexported_camera_rejected_at_config_load(self):
         raw=payload(config());raw['features'][CAMERA]['transforms']=[{'op':'slice','start':1}]
@@ -171,14 +190,15 @@ class CalibrationModuleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);path=root/'meta/episodes/chunk-000/file-000.parquet';path.parent.mkdir(parents=True)
             (root/'meta/info.json').write_text(json.dumps({'total_episodes':1,'features':{CAMERA:{'dtype':'image','shape':[4,4,3]}}}))
-            def write(value,version=1,index=0):
+            def write(value,version=2,index=0):
                 pq.write_table(pa.table({'episode_index':[index],'calibration':pa.array([value],type=pa.string()),
                                         'calibration_version':pa.array([version],type=pa.int32())}),path)
             write(json.dumps(valid));self.assertTrue(has_episode_calibration(root))
             malformed=deepcopy(valid);malformed[CAMERA]['camera_extrinsics'][0]['translation_unit']='mm'
-            for text,version,index in [(None,1,0),('bad json',1,0),(json.dumps(valid),99,0),
-                                       (json.dumps(valid),1,1),(json.dumps(malformed),1,0),
-                                       (json.dumps({'wrong_camera':valid[CAMERA]}),1,0)]:
+            for text,version,index in [(None,2,0),('bad json',2,0),(json.dumps(valid),99,0),
+                                       (json.dumps(valid),1,0),(json.dumps(valid),2,1),
+                                       (json.dumps(malformed),2,0),
+                                       (json.dumps({'wrong_camera':valid[CAMERA]}),2,0)]:
                 write(text,version,index)
                 self.assertFalse(has_episode_calibration(root))
                 with self.assertRaises((ValueError, TypeError)):
@@ -221,7 +241,9 @@ class CalibrationModuleTest(unittest.TestCase):
                 self.assertTrue(has_episode_calibration(Path(result.output_path)))
                 record=list(iter_episode_calibrations(Path(result.output_path)))[0]['calibration']
                 self.assertEqual(record[CAMERA]['camera_intrinsics'],
-                                 [matrix[0][0],matrix[1][1],matrix[0][2],matrix[1][2],0,0,0,0,0])
+                                 [matrix[0][0],matrix[1][1],matrix[0][2],matrix[1][2]])
+                self.assertEqual(record[CAMERA]['camera_distortion'],[0,0,0,0,0])
+                self.assertEqual(record[CAMERA]['camera_distortion_type'],'brown_conrady')
                 np.testing.assert_allclose(record[CAMERA]['camera_extrinsics'][0]['translation_vector'],pose[:3,3])
                 results.append(result);expected.append(record)
             target=aggregate(pipeline,results,output_root=root/'merged')

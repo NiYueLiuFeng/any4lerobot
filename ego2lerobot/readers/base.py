@@ -48,6 +48,14 @@ class EpisodeReader(ABC):
         """Resolve a mapped image source to its physical member identifier."""
         return source
 
+    def write_auxiliary(self, input_path: str | Path, staging: str | Path) -> None:
+        """Optionally write non-LeRobot sidecars next to ``data/`` and ``videos/``.
+
+        The worker calls this after ``LeRobotDataset.finalize()`` and before
+        the staged dataset is committed, so a failure rejects the episode.
+        The default backend has no auxiliary streams.
+        """
+
     def accepts_input(self, path: str | Path) -> bool:
         """Return False to keep a discovered file from becoming a task.
 

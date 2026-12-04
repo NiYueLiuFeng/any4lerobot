@@ -43,6 +43,7 @@ python -m pip install -r ego2lerobot/requirements.txt
 # 按输入格式选装：
 python -m pip install h5py==3.16.0                  # HDF5
 python -m pip install mcap-ros2-support==0.6.0      # MCAP ROS 2
+python -m pip install mcap==1.2.2 mcap-protobuf-support==0.5.3 av zstandard  # Gen-HumanEgo
 ```
 
 核心清单包含 LeRobot 0.6.0 的 dataset 扩展、Ray 和 Zarr；间接依赖由 pip 安装。MCAP 使用替代解码器时可选装 `rosbags`。视频拼接需系统提供 `ffmpeg` / `ffprobe`；CPU 环境可在安装命令后加 `--extra-index-url https://download.pytorch.org/whl/cpu`。
@@ -423,20 +424,106 @@ calibration:
 
 `cameras` 的键必须对应 `features` 中的图像/视频字段。独立文件将 source 改为 `{type: json, path: calibration.json}` 或 `{type: yaml, path: calibration.yaml}`；相对路径以 episode 目录为基准，输入为文件时以其父目录为基准。文件默认必需，参数规则默认允许缺失/null；各自可用 `required` 调整。
 
-内参支持 `k33`、`k34_zero_column`、`parameters`；外参支持 `matrix44`、`rotation_translation`、`quaternion_translation`（须声明 `quaternion_order: xyzw/wxyz`）。外参必须声明参考系、方向和单位（m/cm/mm），统一输出为 `camera_to_reference` 和米。可选畸变 `distortion: {source: D, model: opencv_brown_conrady}`；统一内参布局只容纳 Brown-Conrady 的 `k1, k2, p1, p2, k3`，因此其它畸变模型会被拒绝，缺失畸变时这 5 项为 0。
+内参支持 `k33`、`k34_zero_column`、`parameters`；外参支持 `matrix44`、`rotation_translation`、`quaternion_translation`（须声明 `quaternion_order: xyzw/wxyz`）。外参必须声明参考系、方向和单位（m/cm/mm），统一输出为 `camera_to_reference` 和米。可选畸变 `distortion: {source: D, model: brown_conrady}`；`model` 支持 `brown_conrady`（旧写法 `brown_corady`、`opencv_brown_conrady` 读取时归一化）和 `double_sphere`。缺失畸变时写零畸变（Brown-Conrady 的 5 项全 0）。
 
-标准结果按 episode 写入 `meta/episodes/chunk-*/file-*.parquet` 的 `calibration`（JSON 字符串）和 `calibration_version`（int32，当前为 1）列，与同一行的 `episode_index` 关联；无参数时为 `"{}"`。每台相机的对象形如：
+标准结果按 episode 写入 `meta/episodes/chunk-*/file-*.parquet` 的 `calibration`（JSON 字符串）和 `calibration_version`（int32，当前为 2）列，与同一行的 `episode_index` 关联；无参数时为 `"{}"`。内参固定 4 值，畸变单独成字段；每台相机的对象形如：
 
 ```json
-{"camera_intrinsics": [fx, fy, cx, cy, k1, k2, p1, p2, k3],
- "name": ["fx", "fy", "cx", "cy", "k1", "k2", "p1", "p2", "k3"],
+{"camera_intrinsics": [fx, fy, cx, cy],
+ "camera_intrinsics_name": ["fx", "fy", "cx", "cy"],
+ "camera_distortion": [-0.1, 0.6],
+ "camera_distortion_name": ["xi", "alpha"],
+ "camera_distortion_type": "double_sphere",
  "image_width": 640, "image_height": 480,
  "camera_extrinsics": [...]}
 ```
 
+`camera_distortion_type` 为 `brown_conrady` 时系数名是 `["k1","k2","p1","p2","k3"]`（5 值），为 `double_sphere` 时是 `["xi","alpha"]`（2 值）。`calibration_version` 只写 2、只读 2；旧 v1 数据集需要重新转换。
+
+> `lerobot_transform/` 仍按旧的 9 值布局写 `calibration_version=1`，与当前 v2 标准不兼容；它服务历史 EgoDemo 数据，升级前不要与新流水线产物混用。
+
 转换、恢复和聚合均校验标定。当前仅支持集内固定标定；不支持改变图像几何的变换或时间偏移。
 
 复杂来源可实现 `CalibrationAdapter.from_config()` 和 `resolve(EpisodeContext) -> EpisodeCalibration`，通过 `register_calibration()` 注册；Ray worker 推荐使用 `type: my_package.calibration:MyAdapter`，确保各节点可导入。内置 `ego_egoverse` 是带源字段检查的适配器，同样需要显式配置相机字段和坐标约定。
+
+### 1.10 Gen-HumanEgo（`ego_humanego`）
+
+`ego2lerobot/configs/ego_humanego/ego_humanego_all6.yaml` 处理
+`Gen-HumanEgo` 的 mcap：一个文件一集，6 路 H.264 相机（camera0…camera5 按
+左外→左内→右内→右外 → `observation.images.head_left_3`、`head_left_2`、
+`head_left`、`head_right`、`head_right_2`、`head_right_3`），参考相机 camera2
+（`head_left`）定义输出时间轴。相机顺序由外参平移核实：camera0…camera5 的 x
+依次为 +0.100、+0.067、+0.031、−0.029、−0.063、−0.098 m。
+
+- **state / action**：左右手腕位姿 14 维（xyz + xyzw quaternion），
+  `observation.state.hand_{left,right}_world` 为 21×3 手部关键点，
+  `observation.state.device_pose` 来自 `/robot0/vio/eef_pose`；
+  `action = state[t+1]`（`state_to_action`）。
+- **task**：整集 `bold_mark`（`attrs.task_description`），完整标注以 JSON 字符串
+  写入 `annotations` feature；`episode_metadata` 记录 `video_id` / `task_name` /
+  `task_path`。
+- **无效区间**：取 `time_range_validity` 中最长的有效区间，默认跳过
+  `frame_validity=false` 和手部 `is_valid=false` 的帧；`trim_invalid: false`
+  时保留全部帧，只把有效性写进 `valid`。
+- **标定**：`camera_info.K` → 4 值内参；`D[4:6]` = `[xi, alpha]` →
+  `double_sphere`；`T_b_c`（`[t, q_xyzw]`）→ `camera_to_reference`、米、
+  参考系 `base`。
+- **writer**：6 路 1600×1300 视频不能整集缓存，配置启用
+  `streaming_encoding: true`（`encoder_queue_maxsize: 30`、
+  `encoder_threads: 4`），逐帧编码并给每路保留有界队列。峰值 RSS 随集长
+  增长：600 帧约 1.9 GiB，5,400 帧（约 180 s）约 5 GiB。注意当前安装的
+  LeRobot 版本在队列满时**丢帧并告警**（`feed_frame` 只等 0.1 s），
+  提高并发前应检查日志中是否出现 `Encoder queue full ... dropped`。
+- **编码器调优**：`writer.crf` / `writer.preset` / `writer.gop` 会作用到
+  streaming encoder（创建数据集之后、提交第一帧之前设置）。LeRobot 把
+  关键帧间隔硬编码为 `g=2`（每两帧一个 I 帧），在 1600×1300 帧上这是体积和
+  编码耗时的主要来源；`gop` 直接映射到 encoder 的 `g`。真实中段帧实测
+  （150 帧、4 线程、PSNR 对原帧）：
+
+  | 设置 | KiB/帧 | ms/帧 | PSNR |
+  |---|---|---|---|
+  | `g=2, medium, crf 30`（库默认） | 62.0 | 31.8 | 32.5 dB |
+  | `gop=30, veryfast, crf 30` | 10.3 | 20.5 | 31.0 dB |
+  | `gop=30, veryfast, crf 35` | 4.8 | 18.6 | 27.7 dB |
+
+  HumanEgo 配置采用第二行：体积约为默认的 1/6、编码快约 20%，画质只降
+  ~1.5 dB。`gop` 越大文件越小，但随机访问时需从最近关键帧起解码（30 fps 下
+  30 = 每秒一个关键帧）。同一集在 pilot（g=2/medium/crf30）中 6 路平均
+  57.9 KiB/帧，用新设置重转 120 帧平均 14.3 KiB/帧（约 1/4）；整集产物
+  约 2.37 GiB → 约 1.1 GiB，其中深度（原始 PredZ，131 KiB/帧）约占六成。当前安装的 LeRobot 只把 `preset` 传给 libsvtav1；
+  转换器会在需要时包装 `_get_codec_options` 使其对 libx264/libx265 生效
+  （不影响已原生支持的版本）。恢复库默认写 `crf: 30` 并删掉 `preset`、
+  `gop`。
+- **辅助数据**：深度（PredZ + zstd，float16 米）与 200 Hz IMU 不能表示为
+  LeRobot feature，写到数据集根目录的 `depth/` 与 `imu/`
+  （`depth/depth.parquet`、`imu/imu.parquet` + `_meta.json`），聚合时由
+  `aggregate_auxiliary()` 合并并补 `episode_index`。可用
+  `ego2lerobot.auxiliary.read_depth_frames(root)` / `read_imu(root)` 读取。
+  `depth/data` 直接保存原始 PredZ+zstd 载荷（`_meta.json` 的
+  `"storage": "predz_i_frame_zstd"`），读取时再解码；更早的数据集没有
+  `storage` 字段，存的是 zstd 压缩的 float16 数组，`read_depth_frames`
+  两种都支持，但聚合时会拒绝混合两种格式的数据集。原始载荷每帧约
+  131 KiB，比解码后重压缩（约 209 KiB）小 37%。
+  深度图有效视场为圆形（double-sphere），圆外像素是 NaN，使用方需自行
+  `nan` 过滤。
+- 依赖：`mcap`、`mcap-protobuf-support`、`av`、`zstandard`（见
+  `requirements.txt`）。`.mcap_<start>_<end>` 分片文件会被 discovery 拒绝。
+
+### 1.11 转换耗时统计
+
+每个成功提交的数据集根目录会写 `_timing.json`，记录 validate / metadata /
+标定解析 / 首次导入 LeRobot / `LeRobotDataset.create` / `read_frames`（reader
+解码） / mapping / `add_frame` / `save_episode` / `finalize` / 辅助数据 /
+episode metadata / 标定写入 / commit 各阶段的墙钟耗时，以及
+`frames_per_s` 和未归因的 `unaccounted_s`。用以下命令汇总多个数据集：
+
+```bash
+python -m ego2lerobot.demo.timing_report <output_root> [<root> ...] \
+  [--json /tmp/timings.json]
+```
+
+输出逐集表格与 mean/median/占比。阶段耗时是 CPU 密集的，**不同并发度之间
+不可直接比较**；按固定 worker 数（或与 Ray 无关的进程数）对比才有意义。
 
 ---
 

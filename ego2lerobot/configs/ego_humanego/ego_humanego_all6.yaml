@@ -1,0 +1,352 @@
+# Gen-HumanEgo MCAP episodes (human demonstration, six synchronized cameras).
+#
+# One .mcap file is one episode.  The reference camera (camera2, head_left)
+# defines the output timeline; every other stream is matched by nearest
+# timestamp.  Six H.264 streams are re-encoded as LeRobot v3 videos.
+#
+# State is the pair of wrist poses (21-bone hand tracking root) as xyz + xyzw.
+# The demonstration has no control commands, so action[t] = state[t+1].
+#
+# Depth (PredZ + zstd, float16 metres) and 200 Hz IMU are not LeRobot features;
+# the reader writes them to depth/ and imu/ at the dataset root.
+#
+# Usage:
+#   python -m ego2lerobot discover -c ego2lerobot/configs/ego_humanego/ego_humanego_all6.yaml \
+#       --root /mnt/cloudrobo/sfs_turbo_wam/cloudrobo-wam/dataset/Gen-HumanEgo/data \
+#       --max-files 20 --manifest /tmp/humanego_pilot.json
+#   python -m ego2lerobot convert -c ego2lerobot/configs/ego_humanego/ego_humanego_all6.yaml \
+#       --root ... --ray-address local --workers 2 --aggregate
+
+version: 1
+
+repo_id: ego/humanego
+output_root: /mnt/cloudrobo/sfs_turbo_wam/h00672373/data/humanego-lerobot
+fps: 30
+robot_type: human_bimanual
+
+task:
+  source: attrs.task_description
+  default: human manipulation
+
+features:
+  observation.state:
+    dtype: float32
+    shape: [14]
+    sources: [obs.ee_pose_left, obs.ee_pose_right]
+    combine: concat
+    key_name:
+      [left_x, left_y, left_z, left_qx, left_qy, left_qz, left_qw,
+       right_x, right_y, right_z, right_qx, right_qy, right_qz, right_qw]
+    transforms:
+      - op: astype
+        dtype: float32
+
+  action:
+    dtype: float32
+    shape: [14]
+    sources: [obs.ee_pose_left, obs.ee_pose_right]
+    combine: concat
+    key_name:
+      [left_next_x, left_next_y, left_next_z,
+       left_next_qx, left_next_qy, left_next_qz, left_next_qw,
+       right_next_x, right_next_y, right_next_z,
+       right_next_qx, right_next_qy, right_next_qz, right_next_qw]
+    transforms:
+      - op: state_to_action    # action[t] = state[t+1], clamped at the end
+      - op: astype
+        dtype: float32
+
+  observation.state.hand_left_world:
+    dtype: float32
+    shape: [21, 3]
+    source: obs.keypoints_left
+    # HandPointFrameInfo.bone_data sorted by id: 0 is the wrist/root, 1-4
+    # thumb, 5-8 index, 9-12 middle, 13-16 ring, 17-20 little finger.
+    key_name:
+      - [left_wrist_x, left_wrist_y, left_wrist_z]
+      - [left_thumb_mcp_x, left_thumb_mcp_y, left_thumb_mcp_z]
+      - [left_thumb_pip_x, left_thumb_pip_y, left_thumb_pip_z]
+      - [left_thumb_dip_x, left_thumb_dip_y, left_thumb_dip_z]
+      - [left_thumb_tip_x, left_thumb_tip_y, left_thumb_tip_z]
+      - [left_index_mcp_x, left_index_mcp_y, left_index_mcp_z]
+      - [left_index_pip_x, left_index_pip_y, left_index_pip_z]
+      - [left_index_dip_x, left_index_dip_y, left_index_dip_z]
+      - [left_index_tip_x, left_index_tip_y, left_index_tip_z]
+      - [left_middle_mcp_x, left_middle_mcp_y, left_middle_mcp_z]
+      - [left_middle_pip_x, left_middle_pip_y, left_middle_pip_z]
+      - [left_middle_dip_x, left_middle_dip_y, left_middle_dip_z]
+      - [left_middle_tip_x, left_middle_tip_y, left_middle_tip_z]
+      - [left_ring_mcp_x, left_ring_mcp_y, left_ring_mcp_z]
+      - [left_ring_pip_x, left_ring_pip_y, left_ring_pip_z]
+      - [left_ring_dip_x, left_ring_dip_y, left_ring_dip_z]
+      - [left_ring_tip_x, left_ring_tip_y, left_ring_tip_z]
+      - [left_little_mcp_x, left_little_mcp_y, left_little_mcp_z]
+      - [left_little_pip_x, left_little_pip_y, left_little_pip_z]
+      - [left_little_dip_x, left_little_dip_y, left_little_dip_z]
+      - [left_little_tip_x, left_little_tip_y, left_little_tip_z]
+    transforms:
+      - op: astype
+        dtype: float32
+
+  observation.state.hand_right_world:
+    dtype: float32
+    shape: [21, 3]
+    source: obs.keypoints_right
+    key_name:
+      - [right_wrist_x, right_wrist_y, right_wrist_z]
+      - [right_thumb_mcp_x, right_thumb_mcp_y, right_thumb_mcp_z]
+      - [right_thumb_pip_x, right_thumb_pip_y, right_thumb_pip_z]
+      - [right_thumb_dip_x, right_thumb_dip_y, right_thumb_dip_z]
+      - [right_thumb_tip_x, right_thumb_tip_y, right_thumb_tip_z]
+      - [right_index_mcp_x, right_index_mcp_y, right_index_mcp_z]
+      - [right_index_pip_x, right_index_pip_y, right_index_pip_z]
+      - [right_index_dip_x, right_index_dip_y, right_index_dip_z]
+      - [right_index_tip_x, right_index_tip_y, right_index_tip_z]
+      - [right_middle_mcp_x, right_middle_mcp_y, right_middle_mcp_z]
+      - [right_middle_pip_x, right_middle_pip_y, right_middle_pip_z]
+      - [right_middle_dip_x, right_middle_dip_y, right_middle_dip_z]
+      - [right_middle_tip_x, right_middle_tip_y, right_middle_tip_z]
+      - [right_ring_mcp_x, right_ring_mcp_y, right_ring_mcp_z]
+      - [right_ring_pip_x, right_ring_pip_y, right_ring_pip_z]
+      - [right_ring_dip_x, right_ring_dip_y, right_ring_dip_z]
+      - [right_ring_tip_x, right_ring_tip_y, right_ring_tip_z]
+      - [right_little_mcp_x, right_little_mcp_y, right_little_mcp_z]
+      - [right_little_pip_x, right_little_pip_y, right_little_pip_z]
+      - [right_little_dip_x, right_little_dip_y, right_little_dip_z]
+      - [right_little_tip_x, right_little_tip_y, right_little_tip_z]
+    transforms:
+      - op: astype
+        dtype: float32
+
+  observation.state.device_pose:
+    dtype: float32
+    shape: [7]
+    source: obs.device_pose
+    key_name: [x, y, z, qx, qy, qz, qw]
+    transforms:
+      - op: astype
+        dtype: float32
+
+  observation.images.head_left_3:
+    dtype: video
+    shape: [1300, 1600, 3]
+    source: cameras.head_left_3
+    key_name: [height, width, channels]
+    transforms:
+      - op: as_image
+        dtype: uint8
+        channel_order: HWC
+
+  observation.images.head_left_2:
+    dtype: video
+    shape: [1300, 1600, 3]
+    source: cameras.head_left_2
+    key_name: [height, width, channels]
+    transforms:
+      - op: as_image
+        dtype: uint8
+        channel_order: HWC
+
+  observation.images.head_left:
+    dtype: video
+    shape: [1300, 1600, 3]
+    source: cameras.head_left
+    key_name: [height, width, channels]
+    transforms:
+      - op: as_image
+        dtype: uint8
+        channel_order: HWC
+
+  observation.images.head_right:
+    dtype: video
+    shape: [1300, 1600, 3]
+    source: cameras.head_right
+    key_name: [height, width, channels]
+    transforms:
+      - op: as_image
+        dtype: uint8
+        channel_order: HWC
+
+  observation.images.head_right_2:
+    dtype: video
+    shape: [1300, 1600, 3]
+    source: cameras.head_right_2
+    key_name: [height, width, channels]
+    transforms:
+      - op: as_image
+        dtype: uint8
+        channel_order: HWC
+
+  observation.images.head_right_3:
+    dtype: video
+    shape: [1300, 1600, 3]
+    source: cameras.head_right_3
+    key_name: [height, width, channels]
+    transforms:
+      - op: as_image
+        dtype: uint8
+        channel_order: HWC
+
+  annotations:
+    dtype: string
+    shape: [1]
+    source: attrs.annotations
+    default: []
+    transforms:
+      - op: to_json
+
+reader:
+  type: ego_humanego
+  topic_prefix: /robot0
+  cameras:
+    cameras.head_left_3: camera0
+    cameras.head_left_2: camera1
+    cameras.head_left: camera2
+    cameras.head_right: camera3
+    cameras.head_right_2: camera4
+    cameras.head_right_3: camera5
+  reference_camera: camera2
+  hands: [left, right]
+  include_keypoints: true
+  include_device_pose: true
+  include_depth: true
+  include_imu: true
+  trim_invalid: true
+  invalid_source: frame_validity
+  drop_invalid_hands: true
+  start: 0
+  stop: null
+  stride: 1
+  max_gap_s: 0.05
+  max_decode_failures: 30
+
+writer:
+  use_videos: true
+  vcodec: h264
+  # x264 tuning.  LeRobot hardcodes a keyframe interval (g) of 2, i.e. every
+  # other frame is an I-frame; on 1600x1300 frames this dominates both file
+  # size and encode cost.  gop: 30 (one keyframe per second at 30 fps) plus
+  # preset veryfast measured on a mid-episode sample:
+  #   62.0 KiB/frame, 31.8 ms/frame, PSNR 32.5 dB  (g=2, medium, crf 30)
+  #   10.3 KiB/frame, 20.5 ms/frame, PSNR 31.0 dB  (g=30, veryfast, crf 30)
+  #    4.8 KiB/frame, 18.6 ms/frame, PSNR 27.7 dB  (g=30, veryfast, crf 35)
+  # Keep crf 30: crf 35 halves the size again but visibly loses detail.
+  crf: 30
+  preset: veryfast
+  gop: 30
+  # Six 1600x1300 streams cannot be buffered for a whole episode; encode each
+  # frame as it arrives and keep only a bounded queue per camera.
+  streaming_encoding: true
+  encoder_queue_maxsize: 30
+  encoder_threads: 4
+
+episode_metadata:
+  video_id:
+    source: attrs.video_id
+  task_name:
+    source: attrs.task_name
+  task_path:
+    source: attrs.task_path
+
+# Version-2 calibration: four intrinsics values plus a separate distortion
+# block.  HumanEgo camera_info stores [fx, fy, cx, cy, xi, alpha] in D with a
+# double-sphere model, and T_b_c as [t, q_xyzw] (camera -> base).
+calibration:
+  type: mapped
+  source:
+    type: reader_metadata
+  cameras:
+    observation.images.head_left_3:
+      physical_camera: camera0
+      intrinsics:
+        - source: cameras.camera0.intrinsics.parameters
+          representation: parameters
+      distortion:
+        source: cameras.camera0.distortion.coefficients
+        model: double_sphere
+      extrinsics:
+        - source: cameras.camera0.extrinsics
+          representation: quaternion_translation
+          quaternion_order: xyzw
+          direction: camera_to_reference
+          translation_unit: m
+          reference_frame: base
+    observation.images.head_left_2:
+      physical_camera: camera1
+      intrinsics:
+        - source: cameras.camera1.intrinsics.parameters
+          representation: parameters
+      distortion:
+        source: cameras.camera1.distortion.coefficients
+        model: double_sphere
+      extrinsics:
+        - source: cameras.camera1.extrinsics
+          representation: quaternion_translation
+          quaternion_order: xyzw
+          direction: camera_to_reference
+          translation_unit: m
+          reference_frame: base
+    observation.images.head_left:
+      physical_camera: camera2
+      intrinsics:
+        - source: cameras.camera2.intrinsics.parameters
+          representation: parameters
+      distortion:
+        source: cameras.camera2.distortion.coefficients
+        model: double_sphere
+      extrinsics:
+        - source: cameras.camera2.extrinsics
+          representation: quaternion_translation
+          quaternion_order: xyzw
+          direction: camera_to_reference
+          translation_unit: m
+          reference_frame: base
+    observation.images.head_right:
+      physical_camera: camera3
+      intrinsics:
+        - source: cameras.camera3.intrinsics.parameters
+          representation: parameters
+      distortion:
+        source: cameras.camera3.distortion.coefficients
+        model: double_sphere
+      extrinsics:
+        - source: cameras.camera3.extrinsics
+          representation: quaternion_translation
+          quaternion_order: xyzw
+          direction: camera_to_reference
+          translation_unit: m
+          reference_frame: base
+    observation.images.head_right_2:
+      physical_camera: camera4
+      intrinsics:
+        - source: cameras.camera4.intrinsics.parameters
+          representation: parameters
+      distortion:
+        source: cameras.camera4.distortion.coefficients
+        model: double_sphere
+      extrinsics:
+        - source: cameras.camera4.extrinsics
+          representation: quaternion_translation
+          quaternion_order: xyzw
+          direction: camera_to_reference
+          translation_unit: m
+          reference_frame: base
+    observation.images.head_right_3:
+      physical_camera: camera5
+      intrinsics:
+        - source: cameras.camera5.intrinsics.parameters
+          representation: parameters
+      distortion:
+        source: cameras.camera5.distortion.coefficients
+        model: double_sphere
+      extrinsics:
+        - source: cameras.camera5.extrinsics
+          representation: quaternion_translation
+          quaternion_order: xyzw
+          direction: camera_to_reference
+          translation_unit: m
+          reference_frame: base
+
+aggregate:
+  repo_id: ego/humanego
+  output_root: /mnt/cloudrobo/sfs_turbo_wam/h00672373/data/humanego-lerobot-aggregated

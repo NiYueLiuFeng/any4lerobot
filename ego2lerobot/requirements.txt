@@ -6,3 +6,5 @@ ray[default,data]==2.53.0
 
 # Optional HDF5 reader: pip install h5py==3.16.0
 # Optional MCAP ROS 2 reader: pip install mcap-ros2-support==0.6.0
+# Optional Gen-HumanEgo reader (MCAP protobuf + H.264 + PredZ depth):
+#   pip install mcap==1.2.2 mcap-protobuf-support==0.5.3 av protobuf pillow zstandard

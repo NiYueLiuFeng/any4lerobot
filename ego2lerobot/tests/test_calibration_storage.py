@@ -18,8 +18,11 @@ def pipeline():
 
 
 def standard_record(number):
-    return {'camera':{'camera_intrinsics':[number,100,2,2,0,0,0,0,0],
-                      'name':['fx','fy','cx','cy','k1','k2','p1','p2','k3'],
+    return {'camera':{'camera_intrinsics':[number,100,2,2],
+                      'camera_intrinsics_name':['fx','fy','cx','cy'],
+                      'camera_distortion':[0,0,0,0,0],
+                      'camera_distortion_name':['k1','k2','p1','p2','k3'],
+                      'camera_distortion_type':'brown_conrady',
                       'image_width':4,'image_height':4}}
 
 

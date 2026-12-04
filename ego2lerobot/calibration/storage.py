@@ -7,6 +7,10 @@ from .base import CameraBinding
 
 CALIBRATION_COLUMNS = ('calibration', 'calibration_version')
 
+#: Layout version written to every dataset.  Version 2 stores four intrinsics
+#: values plus a separate distortion block; version 1 (nine values) is rejected.
+CALIBRATION_VERSION = 2
+
 
 def _info(root):
     info = json.loads((root / 'meta/info.json').read_text())
@@ -60,13 +64,13 @@ def iter_episode_calibrations(root: Path):
     for path in episode_parquet_paths(root):
         for batch in pq.ParquetFile(path).iter_batches(columns=['episode_index', *CALIBRATION_COLUMNS], batch_size=1024):
             for row in batch.to_pylist():
-                if row['episode_index'] != index or row['calibration_version'] != 1:
+                if row['episode_index'] != index or row['calibration_version'] != CALIBRATION_VERSION:
                     raise ValueError(f'calibration episode order/version mismatch: {path}')
                 if not isinstance(row['calibration'], str):
                     raise ValueError(f'calibration must be a JSON string: {path}')
                 calibration = json.loads(row['calibration'])
                 validate_calibration(calibration, cameras)
-                yield {'episode_index': index, 'calibration': calibration, 'calibration_version': 1}
+                yield {'episode_index': index, 'calibration': calibration, 'calibration_version': CALIBRATION_VERSION}
                 index += 1
     if index != expected:
         raise ValueError(f'calibration row count differs from total_episodes: {root}')
@@ -98,7 +102,7 @@ def write_calibration_records(root: Path, records: Mapping[int, dict]) -> None:
         seen.update(indices)
         values = [json.dumps(records[i], ensure_ascii=False, separators=(',', ':'), allow_nan=False) for i in indices]
         for name, column in [('calibration', pa.array(values, type=pa.string())),
-                             ('calibration_version', pa.array([1] * len(indices), type=pa.int32()))]:
+                             ('calibration_version', pa.array([CALIBRATION_VERSION] * len(indices), type=pa.int32()))]:
             if name in table.column_names:
                 table = table.set_column(table.column_names.index(name), name, column)
             else:

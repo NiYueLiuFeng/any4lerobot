@@ -3,11 +3,42 @@ from typing import Mapping
 import numpy as np
 
 UNITS = {'m': 1., 'cm': .01, 'mm': .001}
-DISTORTION_MODELS = {'opencv_brown_conrady': 5, 'opencv_rational': 8, 'fisheye_equidistant': 4}
 
-#: Standard flat intrinsics layout stored in the ``calibration`` column.
-#: Missing distortion coefficients are zero.
-INTRINSICS_NAMES = ['fx', 'fy', 'cx', 'cy', 'k1', 'k2', 'p1', 'p2', 'k3']
+#: Standard flat intrinsics layout stored in ``camera_intrinsics``.
+#: Distortion is stored separately, so the intrinsic matrix has four values.
+INTRINSICS_NAMES = ['fx', 'fy', 'cx', 'cy']
+
+#: Supported distortion models and the exact coefficient names written to
+#: ``camera_distortion_name``.  ``camera_distortion_type`` is the canonical key.
+DISTORTION_NAMES = {
+    'brown_conrady': ['k1', 'k2', 'p1', 'p2', 'k3'],
+    'double_sphere': ['xi', 'alpha'],
+}
+
+#: Accepted aliases in configs and stored records, normalized to the canonical
+#: name above.  ``brown_corady`` is a common misspelling kept for compatibility.
+DISTORTION_ALIASES = {
+    'brown_corady': 'brown_conrady',
+    'opencv_brown_conrady': 'brown_conrady',
+}
+
+
+def canonical_distortion_type(value):
+    """Return the canonical model name or raise for an unsupported model."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError('distortion model must be a non-empty string')
+    name = DISTORTION_ALIASES.get(value, value)
+    if name not in DISTORTION_NAMES:
+        raise ValueError(
+            f'unsupported distortion model: {value!r}; '
+            f'available: {sorted(DISTORTION_NAMES)}'
+        )
+    return name
+
+
+def distortion_names(model):
+    """Return the coefficient names for a distortion model."""
+    return list(DISTORTION_NAMES[canonical_distortion_type(model)])
 
 
 def camera_matrix(value):
@@ -47,10 +78,14 @@ def normalize_intrinsics(value, representation, shape):
     elif representation != 'k33':
         raise ValueError(f'unsupported intrinsics representation: {representation}')
     matrix = camera_matrix(value)
+    # No distortion rule means "no distortion": a zero Brown-Conrady model.
+    zero = ['brown_conrady', [0.0] * len(DISTORTION_NAMES['brown_conrady'])]
     return {'camera_intrinsics': [float(matrix[0, 0]), float(matrix[1, 1]),
-                                  float(matrix[0, 2]), float(matrix[1, 2]),
-                                  0.0, 0.0, 0.0, 0.0, 0.0],
-            'name': list(INTRINSICS_NAMES),
+                                  float(matrix[0, 2]), float(matrix[1, 2])],
+            'camera_intrinsics_name': list(INTRINSICS_NAMES),
+            'camera_distortion': zero[1],
+            'camera_distortion_name': distortion_names(zero[0]),
+            'camera_distortion_type': zero[0],
             'image_width': shape[1], 'image_height': shape[0]}
 
 

@@ -4,7 +4,8 @@ from typing import Mapping
 import numpy as np
 
 from ..base import CalibrationAdapter, EpisodeCalibration
-from ..normalize import normalize_intrinsics, normalize_extrinsics, UNITS, DISTORTION_MODELS
+from ..normalize import (normalize_intrinsics, normalize_extrinsics, UNITS,
+                        DISTORTION_NAMES, canonical_distortion_type)
 from ..sources import load_source, validate_source, lookup, MISSING
 from ..validation import validate_calibration
 
@@ -88,9 +89,9 @@ class MappedCalibration(CalibrationAdapter):
                 rule = spec['distortion']
                 if (not isinstance(rule, Mapping) or set(rule)-{'source', 'model', 'required'}
                         or not isinstance(rule.get('source'), str) or not rule['source']
-                        or rule.get('model') not in DISTORTION_MODELS
                         or type(rule.get('required', False)) is not bool):
                     raise ValueError('invalid distortion rule; declare a supported model and source')
+                canonical_distortion_type(rule.get('model'))
 
     @classmethod
     def from_config(cls, config):
@@ -125,7 +126,9 @@ class MappedCalibration(CalibrationAdapter):
                 intrinsics = normalize_intrinsics(value, rule['representation'], context.cameras[name].shape)
                 if 'camera_intrinsics' in item and not np.allclose(item['camera_intrinsics'], intrinsics['camera_intrinsics'], rtol=1e-6, atol=1e-6):
                     raise ValueError(f'intrinsics representations disagree: {name}')
-                for key in ('camera_intrinsics', 'name', 'image_width', 'image_height'):
+                for key in ('camera_intrinsics', 'camera_intrinsics_name',
+                            'camera_distortion', 'camera_distortion_name',
+                            'camera_distortion_type', 'image_width', 'image_height'):
                     item.setdefault(key, intrinsics[key])
             for rule in spec.get('extrinsics', []):
                 value = _value(data, rule)
@@ -142,14 +145,17 @@ class MappedCalibration(CalibrationAdapter):
                 if value is not MISSING:
                     if 'camera_intrinsics' not in item:
                         raise ValueError('distortion requires camera intrinsics')
-                    if rule['model'] != 'opencv_brown_conrady':
-                        raise ValueError('only opencv_brown_conrady can be stored in the '
-                                         '9-value camera_intrinsics layout')
+                    model = canonical_distortion_type(rule['model'])
+                    names = DISTORTION_NAMES[model]
                     coefficients = np.asarray(value, dtype=float)
-                    if (coefficients.shape != (DISTORTION_MODELS[rule['model']],)
+                    if (coefficients.shape != (len(names),)
                             or not np.isfinite(coefficients).all()):
-                        raise ValueError('invalid distortion coefficient count')
-                    item['camera_intrinsics'][4:9] = [float(v) for v in coefficients]
+                        raise ValueError(
+                            f'invalid distortion coefficient count for {model}: '
+                            f'expected {len(names)} values {names}')
+                    item['camera_distortion'] = [float(v) for v in coefficients]
+                    item['camera_distortion_name'] = list(names)
+                    item['camera_distortion_type'] = model
             if item:
                 result[name] = item
         validate_calibration(result, context.cameras)

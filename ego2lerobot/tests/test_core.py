@@ -928,6 +928,7 @@ class PipelineConfigTest(unittest.TestCase):
             "data_egoverse/ego_egoverse_human_bimanual_720x1280.yaml",
             "data_egoverse/ego_egoverse_human_left_arm.yaml",
             "data_egoverse/ego_egoverse_human_right_arm.yaml",
+            "ego_humanego/ego_humanego_all6.yaml",
         ):
             pipeline = PipelineConfig.load(config_dir / name)
             self.assertGreater(pipeline.fps, 0)
@@ -1009,6 +1010,99 @@ class PipelineConfigTest(unittest.TestCase):
         payload["writer"] = {"use_videos": True}
         pipeline = PipelineConfig.from_dict(payload)
         self.assertEqual(pipeline.mapping.features["observation.images.front"].dtype, "video")
+
+    @staticmethod
+    def _video_payload(**writer) -> dict:
+        return {
+            "repo_id": "ego/test",
+            "fps": 10,
+            "features": {
+                "observation.images.front": {
+                    "dtype": "video",
+                    "shape": [4, 4, 3],
+                    "source": "cam",
+                },
+            },
+            "reader": {"type": "h5", "arrays": {"cam": "/cam"}},
+            "writer": {"use_videos": True, **writer},
+        }
+
+    def test_encoder_options_are_not_create_kwargs(self) -> None:
+        pipeline = PipelineConfig.from_dict(
+            self._video_payload(
+                streaming_encoding=True, crf=35, preset="UltraFast", gop=30
+            )
+        )
+        kwargs = pipeline.writer_kwargs()
+        self.assertNotIn("crf", kwargs)
+        self.assertNotIn("preset", kwargs)
+        self.assertNotIn("gop", kwargs)
+        self.assertIn("streaming_encoding", kwargs)
+        self.assertEqual(
+            pipeline.encoder_options(),
+            {"crf": 35, "preset": "ultrafast", "gop": 30},
+        )
+        self.assertEqual(
+            pipeline.describe()["encoder"],
+            {"crf": 35, "preset": "ultrafast", "gop": 30},
+        )
+
+    def test_encoder_options_validation(self) -> None:
+        invalid = (
+            {"streaming_encoding": True, "crf": 64},
+            {"streaming_encoding": True, "crf": "35"},
+            {"streaming_encoding": True, "preset": ""},
+            {"streaming_encoding": True, "gop": 0},
+            {"streaming_encoding": True, "gop": 1.5},
+            {"streaming_encoding": True, "gop": True},
+            {"crf": 35},  # requires streaming_encoding
+            {"gop": 30},  # requires streaming_encoding
+        )
+        for writer in invalid:
+            with self.subTest(writer=writer):
+                with self.assertRaises(PipelineConfigError):
+                    PipelineConfig.from_dict(self._video_payload(**writer))
+
+
+class EncoderOptionsTest(unittest.TestCase):
+    def test_apply_encoder_options_updates_streaming_encoder(self) -> None:
+        from types import SimpleNamespace
+
+        from ego2lerobot.convert import worker
+
+        pipeline = PipelineConfig.from_dict(
+            PipelineConfigTest._video_payload(
+                streaming_encoding=True, crf=35, preset="ultrafast", gop=30
+            )
+        )
+        encoder = SimpleNamespace(vcodec="h264", crf=30, preset=None, g=2)
+        dataset = SimpleNamespace(writer=SimpleNamespace(_streaming_encoder=encoder))
+
+        worker._apply_encoder_options(dataset, pipeline)
+
+        self.assertEqual(encoder.crf, 35)
+        self.assertEqual(encoder.preset, "ultrafast")
+        self.assertEqual(encoder.g, 30)
+
+    def test_preset_passthrough_reaches_libx264(self) -> None:
+        from ego2lerobot.convert import worker
+        from lerobot.datasets import video_utils
+
+        worker._enable_preset_passthrough("h264", "ultrafast")
+
+        options = video_utils._get_codec_options("h264", None, 35, "ultrafast")
+        self.assertEqual(options.get("preset"), "ultrafast")
+
+    def test_apply_encoder_options_requires_streaming_encoder(self) -> None:
+        from types import SimpleNamespace
+
+        from ego2lerobot.convert import worker
+
+        pipeline = PipelineConfig.from_dict(
+            PipelineConfigTest._video_payload(streaming_encoding=True, crf=35)
+        )
+        with self.assertRaisesRegex(ValueError, "streaming_encoding"):
+            worker._apply_encoder_options(SimpleNamespace(writer=SimpleNamespace()), pipeline)
 
 
 if __name__ == "__main__":
