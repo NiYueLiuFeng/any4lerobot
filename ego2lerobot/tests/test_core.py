@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -1069,6 +1070,7 @@ class EncoderOptionsTest(unittest.TestCase):
         from types import SimpleNamespace
 
         from ego2lerobot.convert import worker
+        from lerobot.datasets import video_utils
 
         pipeline = PipelineConfig.from_dict(
             PipelineConfigTest._video_payload(
@@ -1078,7 +1080,8 @@ class EncoderOptionsTest(unittest.TestCase):
         encoder = SimpleNamespace(vcodec="h264", crf=30, preset=None, g=2)
         dataset = SimpleNamespace(writer=SimpleNamespace(_streaming_encoder=encoder))
 
-        worker._apply_encoder_options(dataset, pipeline)
+        with patch.object(video_utils, "_get_codec_options", return_value={}, create=True):
+            worker._apply_encoder_options(dataset, pipeline)
 
         self.assertEqual(encoder.crf, 35)
         self.assertEqual(encoder.preset, "ultrafast")
@@ -1088,10 +1091,33 @@ class EncoderOptionsTest(unittest.TestCase):
         from ego2lerobot.convert import worker
         from lerobot.datasets import video_utils
 
-        worker._enable_preset_passthrough("h264", "ultrafast")
+        def legacy_options(vcodec, g=2, crf=30, preset=None):
+            return {"crf": str(crf)}
 
-        options = video_utils._get_codec_options("h264", None, 35, "ultrafast")
+        with patch.object(video_utils, "_get_codec_options", legacy_options, create=True):
+            worker._enable_preset_passthrough("h264", "ultrafast")
+            options = video_utils._get_codec_options("h264", None, 35, "ultrafast")
         self.assertEqual(options.get("preset"), "ultrafast")
+
+    def test_native_encoder_options(self) -> None:
+        import inspect
+
+        from ego2lerobot.convert import worker
+        from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+        if "rgb_encoder" not in inspect.signature(LeRobotDataset.create).parameters:
+            self.skipTest("this LeRobot version uses legacy encoder options")
+        pipeline = PipelineConfig.from_dict(
+            PipelineConfigTest._video_payload(
+                streaming_encoding=True, vcodec="h264", crf=35, preset="ultrafast", gop=30
+            )
+        )
+        kwargs = worker._writer_create_options(LeRobotDataset.create, pipeline)
+        self.assertNotIn("vcodec", kwargs)
+        options = kwargs["rgb_encoder"].get_codec_options(as_strings=True)
+        self.assertEqual({key: options[key] for key in ("crf", "preset", "g")}, {
+            "crf": "35", "preset": "ultrafast", "g": "30",
+        })
 
     def test_apply_encoder_options_requires_streaming_encoder(self) -> None:
         from types import SimpleNamespace

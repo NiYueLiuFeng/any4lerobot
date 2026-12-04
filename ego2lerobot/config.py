@@ -287,14 +287,26 @@ class PipelineConfig:
             "streaming_encoding",
             "encoder_queue_maxsize",
             "encoder_threads",
-        } | set(self.ENCODER_KEYS)
+        } | set(self.ENCODER_KEYS) | {"h264_stream_copy"}
         unknown = set(self.writer) - allowed
         if unknown:
             raise PipelineConfigError(f"unknown writer keys: {sorted(unknown)}")
+        copy_h264 = self.writer.get("h264_stream_copy", False)
+        if not isinstance(copy_h264, bool):
+            raise PipelineConfigError("writer.h264_stream_copy must be a boolean")
+        if copy_h264 and (
+            self.reader.kind != "ego_humanego"
+            or self.writer.get("vcodec") != "h264"
+            or not self.writer.get("streaming_encoding", False)
+        ):
+            raise PipelineConfigError(
+                "writer.h264_stream_copy requires the ego_humanego reader, "
+                "writer.vcodec: h264 and writer.streaming_encoding: true"
+            )
         return {
             key: value
             for key, value in self.writer.items()
-            if key not in self.ENCODER_KEYS
+            if key not in self.ENCODER_KEYS and key != "h264_stream_copy"
         }
 
     def encoder_options(self) -> dict[str, Any]:

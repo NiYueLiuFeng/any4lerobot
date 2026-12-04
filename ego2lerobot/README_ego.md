@@ -468,12 +468,20 @@ calibration:
 - **标定**：`camera_info.K` → 4 值内参；`D[4:6]` = `[xi, alpha]` →
   `double_sphere`；`T_b_c`（`[t, q_xyzw]`）→ `camera_to_reference`、米、
   参考系 `base`。
+- **原码流封装**：`writer.h264_stream_copy: true` 时，连续且逐包可解码的
+  六路 H.264 直接封装为 MP4，保留起始 IDR 到首个选中帧之间的预滚，并用
+  每路 `from_timestamp` 指向首个样本。以 `avc3` 保存 IDR 帧携带的参数集，
+  支持在画面格式一致时切换 SPS/PPS。遇到跳帧、重复帧或不支持的码流时，
+  整集自动回退到流式 x264 编码。两条路径都保留图像统计和原有同步规则。
+  `_conversion.json` 的 `video_mode` 记录采用的路径，回退时另记原因。
+  聚合时保留独立 MP4，供原码流、回退与已有视频混合读取。
 - **writer**：6 路 1600×1300 视频不能整集缓存，配置启用
   `streaming_encoding: true`（`encoder_queue_maxsize: 30`、
   `encoder_threads: 4`），逐帧编码并给每路保留有界队列。峰值 RSS 随集长
   增长：600 帧约 1.9 GiB，5,400 帧（约 180 s）约 5 GiB。注意当前安装的
-  LeRobot 版本在队列满时**丢帧并告警**（`feed_frame` 只等 0.1 s），
+  标准 LeRobot 编码器在队列满时**丢帧并告警**（`feed_frame` 只等 0.1 s），
   提高并发前应检查日志中是否出现 `Encoder queue full ... dropped`。
+  HumanEgo 的优化回退路径直接从 RGB 数组构造 PyAV 帧，队列满时等待编码。
 - **编码器调优**：`writer.crf` / `writer.preset` / `writer.gop` 会作用到
   streaming encoder（创建数据集之后、提交第一帧之前设置）。LeRobot 把
   关键帧间隔硬编码为 `g=2`（每两帧一个 I 帧），在 1600×1300 帧上这是体积和
@@ -486,7 +494,7 @@ calibration:
   | `gop=30, veryfast, crf 30` | 10.3 | 20.5 | 31.0 dB |
   | `gop=30, veryfast, crf 35` | 4.8 | 18.6 | 27.7 dB |
 
-  HumanEgo 配置采用第二行：体积约为默认的 1/6、编码快约 20%，画质只降
+  HumanEgo 回退编码采用第二行：体积约为默认的 1/6、编码快约 20%，画质只降
   ~1.5 dB。`gop` 越大文件越小，但随机访问时需从最近关键帧起解码（30 fps 下
   30 = 每秒一个关键帧）。同一集在 pilot（g=2/medium/crf30）中 6 路平均
   57.9 KiB/帧，用新设置重转 120 帧平均 14.3 KiB/帧（约 1/4）；整集产物

@@ -2,7 +2,7 @@
 #
 # One .mcap file is one episode.  The reference camera (camera2, head_left)
 # defines the output timeline; every other stream is matched by nearest
-# timestamp.  Six H.264 streams are re-encoded as LeRobot v3 videos.
+# timestamp. Six H.264 streams are stored as LeRobot v3 videos.
 #
 # State is the pair of wrist poses (21-bone hand tracking root) as xyz + xyzw.
 # The demonstration has no control commands, so action[t] = state[t+1].
@@ -223,6 +223,9 @@ reader:
 writer:
   use_videos: true
   vcodec: h264
+  # Copy a contiguous frame selection from the original H.264 when possible.
+  # Episodes with gaps, repeated frames or unsupported streams use x264.
+  h264_stream_copy: true
   # x264 tuning.  LeRobot hardcodes a keyframe interval (g) of 2, i.e. every
   # other frame is an I-frame; on 1600x1300 frames this dominates both file
   # size and encode cost.  gop: 30 (one keyframe per second at 30 fps) plus

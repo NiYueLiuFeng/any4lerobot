@@ -56,7 +56,7 @@ import re
 import statistics
 from collections import deque
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 import numpy as np
 
@@ -395,7 +395,9 @@ class EgoHumanEgoReader(EpisodeReader):
 
     # ----------------------------------------------------------------- frames
 
-    def iter_frames(self, path: str | Path) -> Iterator[dict[str, Any]]:
+    def iter_frames(
+        self, path: str | Path, *, camera_decoder: Callable[[str], Any] | None = None
+    ) -> Iterator[dict[str, Any]]:
         """Yield one record per reference-camera frame."""
         path = Path(path)
         context = self._context(path)
@@ -422,7 +424,7 @@ class EgoHumanEgoReader(EpisodeReader):
             topics.append(validity_topic)
 
         decoders = {
-            camera: _CameraDecoder()
+            camera: camera_decoder(camera) if camera_decoder else _CameraDecoder()
             for camera in set(self.cameras.values())
         }
         reference_source = self._source_for_camera(self.reference_camera)
@@ -435,7 +437,7 @@ class EgoHumanEgoReader(EpisodeReader):
         validity_buffer = _NearestBuffer() if want_validity else None
 
         window = context.get("valid_window")
-        pending: deque[tuple[int, int, np.ndarray]] = deque()
+        pending: deque[tuple[int, int, Any]] = deque()
         state = _EmitState()
         emitted_times: list[int] = []
         emitted_indices: list[int] = []
@@ -513,7 +515,7 @@ class EgoHumanEgoReader(EpisodeReader):
 
     def _emit(
         self,
-        pending: tuple[int, int, np.ndarray],
+        pending: tuple[int, int, Any],
         context: Mapping[str, Any],
         attrs: Mapping[str, Any],
         buffers: Mapping[str, "_NearestBuffer"],

@@ -453,16 +453,30 @@ def aggregate(
     shutil.rmtree(staging, ignore_errors=True)
     # aggregate_datasets() creates aggr_root itself and requires it to be absent.
 
-    from ego2lerobot.convert.aggregate_compat import typed_array_parquet_writer
+    from ego2lerobot.convert.aggregate_compat import humanego_video_formats, typed_array_parquet_writer
 
     import pyarrow.parquet as pq
-    source_data=next(iter(sorted((roots[0]/'data').glob('chunk-*/*.parquet'))))
-    with typed_array_parquet_writer(pq.read_schema(source_data)):
+    source_data = next(iter(sorted((roots[0] / "data").glob("chunk-*/*.parquet"))))
+    independent_videos = pipeline.writer.get("h264_stream_copy", False)
+    if not independent_videos and pipeline.reader.kind == "ego_humanego":
+        for root in roots:
+            manifest = root / "_conversion.json"
+            if not manifest.is_file():
+                continue
+            conversion = json.loads(manifest.read_text(encoding="utf-8"))
+            if conversion.get("video_mode") == "stream_copy":
+                independent_videos = True
+                break
+    with (
+        typed_array_parquet_writer(pq.read_schema(source_data)),
+        humanego_video_formats(independent_videos) as video_options,
+    ):
         aggregate_datasets(
             repo_ids=[pipeline.repo_id] * len(roots),
             aggr_repo_id=repo_id or pipeline.aggregate_repo_id,
             roots=roots,
             aggr_root=staging,
+            **video_options,
         )
 
     from ego2lerobot.calibration import validate_aggregation_calibration

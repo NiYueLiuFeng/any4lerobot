@@ -11,12 +11,16 @@ Contract with :class:`ego2lerobot.common.RayExecutor`::
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import socket
 import time
 import traceback
+from collections import deque
+from contextlib import closing, nullcontext, suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Mapping
 
 from ego2lerobot.common.state import (
@@ -152,6 +156,122 @@ def process_batch(batch: list[ConversionTask], config: dict[str, Any]) -> list[T
     return [process_task(task, pipeline, log_dir=log_dir) for task in batch]
 
 
+def _writer_create_options(create, pipeline: PipelineConfig) -> dict[str, Any]:
+    kwargs = pipeline.writer_kwargs()
+    if "rgb_encoder" in inspect.signature(create).parameters:
+        from lerobot.configs.video import RGBEncoderConfig
+
+        options = pipeline.encoder_options()
+        vcodec = kwargs.pop("vcodec", None)
+        if vcodec is not None:
+            options["vcodec"] = vcodec
+        if options:
+            kwargs["rgb_encoder"] = RGBEncoderConfig(
+                **{_ENCODER_ATTRIBUTES.get(key, key): value for key, value in options.items()}
+            )
+    return kwargs
+
+
+def _write_mapped_frames(dataset, pipeline, records):
+    from tqdm import tqdm
+
+    lookahead = pipeline.mapping.max_lookahead
+    window = deque()
+    first_attrs = {}
+    frames = 0
+
+    # Keep the trailing window so temporal features can clamp at the last frame.
+    def emit(record, future):
+        nonlocal frames
+        frame = pipeline.mapping.resolve(record, future=future)
+        task_text = frame.get("task")
+        if not isinstance(task_text, str) or not task_text:
+            raise ValueError("mapping produced an empty 'task' value")
+        dataset.add_frame(frame)
+        frames += 1
+
+    record_context = closing(records) if hasattr(records, "close") else nullcontext(records)
+    with record_context, tqdm() as progress:
+        for record in records:
+            progress.update(1)
+            if not first_attrs and isinstance(record.get("attrs"), dict):
+                first_attrs = record["attrs"]
+            window.append(record)
+            while len(window) > lookahead:
+                emit(window.popleft(), tuple(window))
+    while window:
+        emit(window.popleft(), tuple(window))
+    return frames, first_attrs
+
+
+def _write_humanego_episode(dataset, pipeline, input_path, staging):
+    import av
+
+    from ego2lerobot.convert.humanego_video import (
+        CopyCamera, EpisodeVideoEncoder, StreamCopyUnavailable, copy_records, copy_video_sources,
+    )
+
+    video_sources = copy_video_sources(pipeline)
+    if not video_sources:
+        frames, attrs = _write_mapped_frames(dataset, pipeline, pipeline.reader.iter_frames(input_path))
+        dataset.save_episode()
+        return frames, attrs, {}, "reencoded", "video features do not map directly to the cameras"
+
+    writer = dataset.writer
+    options = {"g": "2", "crf": "30"}
+    options.update({
+        _ENCODER_ATTRIBUTES[key]: str(value)
+        for key, value in pipeline.encoder_options().items()
+    })
+    if pipeline.writer.get("encoder_threads") is not None:
+        options["threads"] = str(pipeline.writer["encoder_threads"])
+    queue_size = pipeline.writer.get("encoder_queue_maxsize", 30)
+
+    with TemporaryDirectory(dir=staging, prefix="humanego-video-") as temporary:
+        root = Path(temporary)
+        cameras = {
+            source: CopyCamera(root / "copy" / str(idx) / "video.mp4", pipeline.fps)
+            for idx, source in enumerate(video_sources.values())
+        }
+        copy_encoder = EpisodeVideoEncoder(
+            root, pipeline.fps, options, queue_size,
+            copied_paths={key: cameras[source].path for key, source in video_sources.items()},
+        )
+        writer._streaming_encoder = copy_encoder
+        try:
+            frames, attrs = _write_mapped_frames(
+                dataset, pipeline, copy_records(pipeline.reader, input_path, cameras),
+            )
+            offsets = {
+                key: cameras[source].finish(frames, pipeline.mapping.features[key].shape)
+                for key, source in video_sources.items()
+            }
+        except (StreamCopyUnavailable, av.FFmpegError) as exc:
+            reason = str(exc)
+            dataset.clear_episode_buffer()
+        else:
+            # The source stream has its own encoder settings. Avoid recording
+            # the x264 fallback's CRF and preset as properties of copied MP4s.
+            if hasattr(writer, "_rgb_encoder"):
+                writer._rgb_encoder = None
+            dataset.save_episode()
+            return frames, attrs, offsets, "stream_copy", None
+        finally:
+            copy_encoder.close()
+            for camera in cameras.values():
+                with suppress(av.FFmpegError):
+                    camera.close()
+
+        encoder = EpisodeVideoEncoder(root / "encode", pipeline.fps, options, queue_size)
+        writer._streaming_encoder = encoder
+        try:
+            frames, attrs = _write_mapped_frames(dataset, pipeline, pipeline.reader.iter_frames(input_path))
+            dataset.save_episode()
+        finally:
+            encoder.close()
+        return frames, attrs, {}, "reencoded", reason
+
+
 def process_task(
     task: ConversionTask,
     pipeline: PipelineConfig,
@@ -201,64 +321,32 @@ def process_task(
         # LeRobotDataset.create() requires a non-existing root and creates it
         # itself, so do not pre-create the staging directory here.
 
+        create_options = _writer_create_options(LeRobotDataset.create, pipeline)
         dataset = LeRobotDataset.create(
             repo_id=pipeline.repo_id,
             fps=pipeline.fps,
             features=pipeline.mapping.lerobot_features(),
             root=staging,
             robot_type=pipeline.mapping.robot_type,
-            **pipeline.writer_kwargs(),
+            **create_options,
         )
         # Must run before the first add_frame starts the encoder threads.
-        _apply_encoder_options(dataset, pipeline)
+        if "rgb_encoder" not in create_options:
+            _apply_encoder_options(dataset, pipeline)
 
-        from collections import deque
-
-        from tqdm import tqdm
-
-        # A feature may read a later frame (e.g. action[t] = state[t+1]), so
-        # buffer up to `lookahead` frames before resolving the oldest one.
-        lookahead = pipeline.mapping.max_lookahead
-        window: deque[dict[str, Any]] = deque()
-
-        def emit(record: dict[str, Any], future: tuple[dict[str, Any], ...]) -> None:
-            nonlocal frames
-            frame = pipeline.mapping.resolve(record, future=future)
-            task_text = frame.get("task")
-            if not isinstance(task_text, str) or not task_text:
-                raise ValueError("mapping produced an empty 'task' value")
-            dataset.add_frame(frame)
-            frames += 1
-
-        # Episode-level values (camera calibration, operator ids, ...) live on
-        # the reader attrs, which are identical for every frame of an episode.
-        first_attrs: dict[str, Any] = {}
-
-        iterator = pipeline.reader.iter_frames(task.input_path)
-        progress = tqdm()
-        try:
-            while True:
-                try:
-                    record = next(iterator)
-                except StopIteration:
-                    break
-                progress.update(1)
-                if not first_attrs and isinstance(record.get("attrs"), dict):
-                    first_attrs = record["attrs"]
-                window.append(record)
-                while len(window) > lookahead:
-                    emit(window.popleft(), tuple(window))
-        finally:
-            progress.close()
-
-        # The tail has no future records; lookahead features clamp to the last.
-        while window:
-            emit(window.popleft(), tuple(window))
-
-        if frames == 0:
-            raise ValueError(f"no frames decoded from {task.input_path}")
-
-        dataset.save_episode()
+        offsets = {}
+        video_mode = video_fallback_reason = None
+        if pipeline.writer.get("h264_stream_copy"):
+            frames, first_attrs, offsets, video_mode, video_fallback_reason = _write_humanego_episode(
+                dataset, pipeline, task.input_path, staging,
+            )
+        else:
+            frames, first_attrs = _write_mapped_frames(
+                dataset, pipeline, pipeline.reader.iter_frames(task.input_path),
+            )
+            if frames == 0:
+                raise ValueError(f"no frames decoded from {task.input_path}")
+            dataset.save_episode()
         dataset.finalize()
 
         # Optional non-LeRobot sidecars (HumanEgo depth/IMU).  This runs while
@@ -272,13 +360,16 @@ def process_task(
         # episodes parquet here, while it is still in staging, so extra raw
         # per-episode metadata columns survive finalize().
         _write_episode_metadata(
-            staging, _episode_metadata_values(pipeline, first_attrs)
+            staging, _episode_metadata_values(pipeline, first_attrs), video_offsets=offsets,
         )
 
         if calibration is not None:
             from ego2lerobot.calibration import write_calibration_records
             write_calibration_records(staging, {0: calibration})
-        _write_conversion_meta(task, pipeline, staging, frames, source_attrs=source_attrs)
+        _write_conversion_meta(
+            task, pipeline, staging, frames, source_attrs=source_attrs,
+            video_mode=video_mode, video_fallback_reason=video_fallback_reason,
+        )
 
         # Atomic commit: <output>.partial -> <output>, then write _SUCCESS.
         commit_output(task)
@@ -299,6 +390,9 @@ def process_task(
         # Release file handles and async image writers.  The staged directory
         # is not committed and is removed on the next attempt.
         if dataset is not None:
+            episode_buffer = getattr(getattr(dataset, "writer", None), "episode_buffer", None)
+            if isinstance(episode_buffer, Mapping):
+                frames = max(frames, episode_buffer.get("size", 0))
             try:
                 dataset.finalize()
             except Exception:
@@ -370,7 +464,9 @@ def _episode_metadata_column(raw: Any):
     return pa.array([values])
 
 
-def _write_episode_metadata(staging: Path, entries: list[tuple[str, Any]]) -> None:
+def _write_episode_metadata(
+    staging: Path, entries: list[tuple[str, Any]], *, video_offsets: Mapping[str, float] | None = None
+) -> None:
     """Append per-episode columns to ``meta/episodes/*/*.parquet``.
 
     Called after ``LeRobotDataset.finalize()`` (which flushes and closes the
@@ -378,7 +474,7 @@ def _write_episode_metadata(staging: Path, entries: list[tuple[str, Any]]) -> No
     rewrite is never visible as a half-written dataset.
     """
 
-    if not entries:
+    if not entries and not video_offsets:
         return
 
     import pyarrow as pa
@@ -395,6 +491,12 @@ def _write_episode_metadata(staging: Path, entries: list[tuple[str, Any]]) -> No
         fields = list(table.schema)
         arrays = [table.column(name) for name in table.schema.names]
         names = set(table.schema.names)
+        for key, offset in (video_offsets or {}).items():
+            name = f"videos/{key}/from_timestamp"
+            index = table.schema.get_field_index(name)
+            if index == -1:
+                raise ValueError(f"missing video timestamp metadata for {key}")
+            arrays[index] = pa.array([offset], type=fields[index].type)
         for key, raw in entries:
             if key in names:
                 continue
@@ -403,7 +505,7 @@ def _write_episode_metadata(staging: Path, entries: list[tuple[str, Any]]) -> No
             arrays.append(column)
             names.add(key)
 
-        if len(fields) == len(table.schema):
+        if len(fields) == len(table.schema) and not video_offsets:
             continue
 
         rewritten = pa.Table.from_arrays(arrays, schema=pa.schema(fields))
@@ -415,6 +517,7 @@ def _write_episode_metadata(staging: Path, entries: list[tuple[str, Any]]) -> No
 def _write_conversion_meta(
     task: ConversionTask, pipeline: PipelineConfig, staging: Path, frames: int,
     *, source_attrs: dict[str, Any] | None = None,
+    video_mode: str | None = None, video_fallback_reason: str | None = None,
 ) -> None:
     """Record how this dataset was produced; harmless extra file in the root."""
 
@@ -445,6 +548,10 @@ def _write_conversion_meta(
         "reader": pipeline.reader.describe(),
         "host": socket.gethostname(),
     }
+    if video_mode is not None:
+        payload["video_mode"] = video_mode
+    if video_fallback_reason is not None:
+        payload["video_fallback_reason"] = video_fallback_reason
     (staging / "_conversion.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
