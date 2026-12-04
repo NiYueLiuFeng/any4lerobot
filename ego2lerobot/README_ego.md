@@ -509,22 +509,6 @@ calibration:
 - 依赖：`mcap`、`mcap-protobuf-support`、`av`、`zstandard`（见
   `requirements.txt`）。`.mcap_<start>_<end>` 分片文件会被 discovery 拒绝。
 
-### 1.11 转换耗时统计
-
-每个成功提交的数据集根目录会写 `_timing.json`，记录 validate / metadata /
-标定解析 / 首次导入 LeRobot / `LeRobotDataset.create` / `read_frames`（reader
-解码） / mapping / `add_frame` / `save_episode` / `finalize` / 辅助数据 /
-episode metadata / 标定写入 / commit 各阶段的墙钟耗时，以及
-`frames_per_s` 和未归因的 `unaccounted_s`。用以下命令汇总多个数据集：
-
-```bash
-python -m ego2lerobot.demo.timing_report <output_root> [<root> ...] \
-  [--json /tmp/timings.json]
-```
-
-输出逐集表格与 mean/median/占比。阶段耗时是 CPU 密集的，**不同并发度之间
-不可直接比较**；按固定 worker 数（或与 Ray 无关的进程数）对比才有意义。
-
 ---
 
 ## 2. 是否需要重写 Reader
