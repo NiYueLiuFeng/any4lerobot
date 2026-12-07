@@ -366,21 +366,19 @@ episode_metadata:
 
 一个 EgoVerse 目录里可能混着多种本体和分辨率。feature 集合不同的 episode
 不能写进同一个 LeRobot 数据集，因此按 `(embodiment, 前端分辨率)` 分组，每组一份配置。
-下表中除 `ego_egoverse.yaml`（样本配置，位于 `configs/`）外，都在
-`ego2lerobot/configs/data_egoverse/` 下：
+当前的成品配置在 `ego2lerobot/configs/egoverse_20261009_30fps/` 下，共 16 份，
+覆盖 6 种本体（`eva_bimanual`、`eva_right_arm`、`human_bimanual`、
+`human_left_arm`、`human_right_arm`、`yam_bimanual`）。同一本体的不同前端分辨率
+各占一份配置，并进一步区分 with/without RGB 时间戳、是否含 aria keypoints 等
+变体；每份配置用 `reader.filter` 从混合目录中筛选自己的 episode，完整清单和
+筛选条件见该目录的 `README.md`。
 
-| 配置 | 本体 | 相机 | state / action | calibration |
-|---|---|---|---|---|
-| `ego_egoverse.yaml` | aria（样本） | 1 | — | 内参 front |
-| `ego_egoverse_yam.yaml` | `yam_bimanual` 480x640 | front + 双 wrist | 16 维（双 ee+gripper）+ joints_left/right[6] | 内参 front/双 wrist、外参 front |
-| `ego_egoverse_yam_848.yaml` | `yam_bimanual` 480x848 | 同上 | 同上 | 同上 |
-| `ego_egoverse_eva.yaml` | `eva_bimanual` 480x640 | front + 双 wrist | 16 维 + joints_left/right[6] | 内参 front/双 wrist、外参 front（left/right base） |
-| `ego_egoverse_eva_right_arm.yaml` | `eva_right_arm` 480x640 | front + 双 wrist | 8 维（右 ee+gripper）+ joints_right[6] | 同上 |
-| `ego_egoverse_human_bimanual.yaml` | `human_bimanual` 480x640 | front | 14 维（左右 ee，`state_to_action`） | 内参 front |
-| `ego_egoverse_human_bimanual_360x640.yaml` | 同上，360x640 | front | 同上 | 同上 |
-| `ego_egoverse_human_bimanual_720x1280.yaml` | 同上，720x1280 | front | 同上 | 同上 |
-| `ego_egoverse_human_left_arm.yaml` | `human_left_arm` 480x640 | front | 7 维（左 ee） | 同上 |
-| `ego_egoverse_human_right_arm.yaml` | `human_right_arm` 480x640 | front | 7 维（右 ee） | 同上 |
+另外两份非全量配置：
+
+| 配置 | 用途 |
+|---|---|
+| `configs/ego_egoverse.yaml` | EgoVerse 最小样本（aria，单前视相机） |
+| `configs/ego_humanego/ego_humanego_all6.yaml` | Gen-HumanEgo 六相机同步 MCAP，depth/IMU 写入数据集根的 `depth/`、`imu/` |
 
 几点约定：
 
@@ -641,7 +639,7 @@ reader:
 
 `metadata_file` 是 episode 内的相对路径；字段支持点号路径和带点字面键。`conditions` 中各项取 AND，列表值取 OR；可用 `any_of` 表达多组条件择一匹配，用 `{exists: true/false}` 检查字段存在性。普通条件缺字段不匹配，显式 null 与缺失不同；发现阶段的元数据读取错误会跳过并计入统计。
 
-筛选源 fps 只选择 episode，顶层 `fps` 定义输出时间轴，二者均不会自动重采样。`ego_egoverse` 还可通过 `feature_schemas` 严格核对声明字段、dtype 和 shape，通过 `cache_rows` 设置有界读取缓存；这些选项由具体 reader 提供，并非所有后端通用配置。
+筛选源 fps 只选择 episode，顶层 `fps` 定义输出时间轴，二者均不会自动重采样。`ego_egoverse` 还支持可选的 `feature_schemas`（精确核对声明字段、dtype 和 shape；本仓库成品配置已移除该块，改由 reader 自动探测成员），以及 `cache_rows`（有界读取缓存）；这些选项由具体 reader 提供，并非所有后端通用配置。
 
 ---
 
@@ -1184,7 +1182,8 @@ python -m ego2lerobot convert \
 - 文件发现与 task 构建：`common/discovery.py:237`、`convert/run.py:56`
 - 可直接参考的非 h5/mcap 读取示例（Zarr）：`demo/egoverse_demo.py`
 - 示例配置：`configs/ego_h5.yaml`、`configs/ego_mcap.yaml`、`configs/ego_egoverse.yaml`
-- EgoVerse 各本体/分辨率成品配置：`configs/data_egoverse/`（见 1.8）
+- EgoVerse 各本体/分辨率成品配置：`configs/egoverse_20261009_30fps/`（见 1.8）
+- Gen-HumanEgo 六相机配置：`configs/ego_humanego/ego_humanego_all6.yaml`
 
 
 ## 转换结果验证

@@ -155,55 +155,6 @@ reader:
     conditions:
       attributes.embodiment: yam_bimanual
       attributes.features.images.front_1.shape.1: 848
-  feature_schemas:
-  - annotations:
-      dtype: json
-      shape: [A]
-    images.front_1:
-      dtype: jpeg
-      shape: [480, 848, 3]
-    images.left_wrist:
-      dtype: jpeg
-      shape: [480, 848, 3]
-    images.right_wrist:
-      dtype: jpeg
-      shape: [480, 848, 3]
-    left.cmd_ee_pose:
-      dtype: float64
-      shape: [7]
-    left.cmd_gripper:
-      dtype: float32
-      shape: [1]
-    left.cmd_joints:
-      dtype: float32
-      shape: [6]
-    left.obs_ee_pose:
-      dtype: float64
-      shape: [7]
-    left.obs_gripper:
-      dtype: float32
-      shape: [1]
-    left.obs_joints:
-      dtype: float32
-      shape: [6]
-    right.cmd_ee_pose:
-      dtype: float64
-      shape: [7]
-    right.cmd_gripper:
-      dtype: float32
-      shape: [1]
-    right.cmd_joints:
-      dtype: float32
-      shape: [6]
-    right.obs_ee_pose:
-      dtype: float64
-      shape: [7]
-    right.obs_gripper:
-      dtype: float32
-      shape: [1]
-    right.obs_joints:
-      dtype: float32
-      shape: [6]
   arrays: null
   images:
     images.front_1: images.front_1

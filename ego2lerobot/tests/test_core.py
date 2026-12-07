@@ -920,15 +920,6 @@ class PipelineConfigTest(unittest.TestCase):
             "ego_h5.yaml",
             "ego_mcap.yaml",
             "ego_egoverse.yaml",
-            "data_egoverse/ego_egoverse_yam.yaml",
-            "data_egoverse/ego_egoverse_yam_848.yaml",
-            "data_egoverse/ego_egoverse_eva.yaml",
-            "data_egoverse/ego_egoverse_eva_right_arm.yaml",
-            "data_egoverse/ego_egoverse_human_bimanual.yaml",
-            "data_egoverse/ego_egoverse_human_bimanual_360x640.yaml",
-            "data_egoverse/ego_egoverse_human_bimanual_720x1280.yaml",
-            "data_egoverse/ego_egoverse_human_left_arm.yaml",
-            "data_egoverse/ego_egoverse_human_right_arm.yaml",
             "ego_humanego/ego_humanego_all6.yaml",
         ):
             pipeline = PipelineConfig.load(config_dir / name)
