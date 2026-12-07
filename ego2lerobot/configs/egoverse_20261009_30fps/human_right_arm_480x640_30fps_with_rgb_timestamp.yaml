@@ -151,34 +151,6 @@ reader:
       attributes.embodiment: human_right_arm
       attributes.features.obs_rgb_timestamps_ns:
         exists: true
-  feature_schemas:
-  - annotations:
-      dtype: json
-      shape: [A]
-    images.front_1:
-      dtype: jpeg
-      shape: [480, 640, 3]
-    obs_eye_gaze:
-      dtype: float64
-      shape: [3]
-    obs_head_pose:
-      dtype: float64
-      shape: [7]
-    obs_rgb_timestamps_ns:
-      dtype: int64
-      shape: []
-    right.obs_aria_keypoints:
-      dtype: float64
-      shape: [63]
-    right.obs_ee_pose:
-      dtype: float64
-      shape: [7]
-    right.obs_keypoints:
-      dtype: float64
-      shape: [63]
-    right.obs_wrist_pose:
-      dtype: float64
-      shape: [7]
   arrays: null
   images:
     images.front_1: images.front_1
